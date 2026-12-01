@@ -1,0 +1,1320 @@
+openapi: 3.1.0
+info:
+  title: Sentinel Signals anomaly detection extension
+  version: 0.1.0
+  description: 'Post-MVP S13 implementation contract. Merge these unique routes with API.yaml and shared
+    auth/events/jobs. Native local API port 8103; HttpOnly sentinel_session cookie. Every mutation requires
+    CSRF and tenant/actor/operation-scoped idempotency. Codes: 401 unauthenticated, 403 role, 404 inaccessible
+    resource, 409 state/idempotency/holdout conflict, 422 incompatible input, 503 temporary dependency.
+    Server derives provenance/simulation/scope. Missing measurements are null. Metrics and hashes are
+    measured/stored results, never demo claims.'
+servers:
+- url: http://127.0.0.1:8103
+security:
+- AnomalySessionCookie: []
+paths:
+  /api/v1/tenants/{tenant_id}/detector-runs:
+    get:
+      operationId: listDetectorRuns
+      summary: List anomaly training runs
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. '
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyCursor'
+      - $ref: '#/components/parameters/AnomalyLimit'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyRunPage'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+    post:
+      operationId: createDetectorRun
+      summary: Check verified cohort and train both bounded candidates
+      description: 'Minimum role: editor. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. Only verified official reference imports are eligible; arbitrary uploaded
+        labels cannot establish nominal status. Return 422 for invalid lineage or incompatible feature/split
+        references. Cohort insufficiency is an explicit terminal ineligible run, not a fabricated model.
+        Successful training automatically registers immutable candidate versions.'
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyCSRF'
+      - $ref: '#/components/parameters/AnomalyIdempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalySubmission'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnomalyRunInput'
+  /api/v1/tenants/{tenant_id}/detector-runs/{run_id}:
+    get:
+      operationId: getDetectorRun
+      summary: Read cohort support and actual development comparisons
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. '
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyRunId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyRun'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+  /api/v1/tenants/{tenant_id}/detectors:
+    get:
+      operationId: listDetectors
+      summary: List registered immutable detector versions
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. '
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyCursor'
+      - $ref: '#/components/parameters/AnomalyLimit'
+      - name: profile_id
+        in: query
+        schema: &id001
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyDetectorPage'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+  /api/v1/tenants/{tenant_id}/detectors/{detector_id}:
+    get:
+      operationId: getDetector
+      summary: Read frozen detector, threshold and compatibility
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. '
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyDetectorId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyDetector'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+  /api/v1/tenants/{tenant_id}/detectors/{detector_id}/evaluations:
+    post:
+      operationId: evaluateDetector
+      summary: Evaluate a frozen detector without tuning its threshold
+      description: 'Minimum role: owner. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. Default operating scope after the MVP is exploratory; the request must
+        state its scope. Confirmatory mode requires a source-level untouched holdout and transactionally
+        checks classification and detector history; new IDs cannot reset a consumed holdout. Return 409
+        for consumed/duplicate confirmatory evaluation. Retry the original job lineage after technical
+        failure. Reuse sentinel_evaluation_exposures and sorted source-family/canonical-cycle advisory
+        locks for every detector development, inspection and final access. Atomically reserve the entire
+        frozen evaluation bundle with the job. Known/uncertain external exposure rejects confirmatory
+        scope; the same logical job and bundle hash alone may retry.'
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyDetectorId'
+      - $ref: '#/components/parameters/AnomalyCSRF'
+      - $ref: '#/components/parameters/AnomalyIdempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalySubmission'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnomalyEvaluationInput'
+  /api/v1/tenants/{tenant_id}/detector-evaluations/{evaluation_id}:
+    get:
+      operationId: getDetectorEvaluation
+      summary: Read supported metrics and limitations
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. '
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyEvaluationId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyEvaluation'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+  /api/v1/tenants/{tenant_id}/assets/{asset_id}/detector-selection:
+    get:
+      operationId: getDetectorSelection
+      summary: Read the active detector selection
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. '
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyAssetId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalySelectionState'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+    post:
+      operationId: selectDetector
+      summary: Select or roll back to an immutable compatible detector
+      description: 'Minimum role: owner. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. Locks the asset and uses expected_current_selection_id as an optimistic
+        precondition; null requires no active selection. Return 409 if stale. Require exact structural
+        compatibility and explicit acknowledgement for external-domain use. Scope is server-derived; classifier
+        deployment is unchanged. Selecting an older version appends history and retires the current selection.'
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyAssetId'
+      - $ref: '#/components/parameters/AnomalyCSRF'
+      - $ref: '#/components/parameters/AnomalyIdempotency'
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalySelection'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnomalySelectionInput'
+  /api/v1/tenants/{tenant_id}/anomaly-batches:
+    get:
+      operationId: listAnomalyBatches
+      summary: List persisted anomaly scoring jobs
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. '
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyCursor'
+      - $ref: '#/components/parameters/AnomalyLimit'
+      - name: asset_id
+        in: query
+        schema: *id001
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyBatchPage'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+    post:
+      operationId: createAnomalyBatch
+      summary: Score compatible uploaded cycles with the selected detector
+      description: 'Minimum role: editor. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. Require the expected selection to be current, then snapshot it. Validate
+        dataset asset, channels, units, rates, duration and feature extractor; unsupported data returns
+        422. Source scope, simulation and overlap are derived from immutable records. Paced replay uses
+        local playback time, not invented source timestamps. A repeated key returns the original batch;
+        different payload returns 409.'
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyCSRF'
+      - $ref: '#/components/parameters/AnomalyIdempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalySubmission'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnomalyBatchInput'
+  /api/v1/tenants/{tenant_id}/anomaly-batches/{batch_id}:
+    get:
+      operationId: getAnomalyBatch
+      summary: Read actual progress, source scope and partition overlap
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. '
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyBatchId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyBatch'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+  /api/v1/tenants/{tenant_id}/anomaly-scores:
+    get:
+      operationId: listAnomalyScores
+      summary: Read the paginated review queue
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. Stable order is created_at,id. Review state is the latest append-only
+        review. Omit raw waveforms from this list.'
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyCursor'
+      - $ref: '#/components/parameters/AnomalyLimit'
+      - name: asset_id
+        in: query
+        schema: *id001
+      - name: batch_id
+        in: query
+        schema: *id001
+      - name: detector_id
+        in: query
+        schema: *id001
+      - name: flagged
+        in: query
+        schema:
+          type: boolean
+      - name: review_state
+        in: query
+        schema:
+          type: string
+          enum:
+          - unreviewed
+          - acknowledged
+          - needs_inspection
+          - dismissed
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyScorePage'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+  /api/v1/tenants/{tenant_id}/anomaly-scores/{score_id}:
+    get:
+      operationId: getAnomalyScore
+      summary: Read score, threshold and matching explanation
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. IsolationForest feature deviations are contextual, not additive feature
+        attribution or causal diagnosis. created_at is the actual application time, not an inferred sensor
+        timestamp. Any held-out outcome inspection appends an exposure record before returning it; it
+        cannot silently preserve an unused-test badge.'
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyScoreId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyScore'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+  /api/v1/tenants/{tenant_id}/anomaly-scores/{score_id}/reviews:
+    get:
+      operationId: listAnomalyReviews
+      summary: Read immutable operator review history
+      description: 'Minimum role: viewer. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. '
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyScoreId'
+      - $ref: '#/components/parameters/AnomalyCursor'
+      - $ref: '#/components/parameters/AnomalyLimit'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyReviewPage'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+    post:
+      operationId: reviewAnomalyScore
+      summary: Acknowledge a flag without creating ground truth
+      description: 'Minimum role: editor. Tenant-scoped; recheck active membership before every request
+        and idempotency replay. Append-only review; does not create or accept a component label. A subsequent
+        review supersedes the display state while preserving prior notes and actors.'
+      parameters:
+      - $ref: '#/components/parameters/AnomalyTenantId'
+      - $ref: '#/components/parameters/AnomalyScoreId'
+      - $ref: '#/components/parameters/AnomalyCSRF'
+      - $ref: '#/components/parameters/AnomalyIdempotency'
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnomalyReview'
+        default:
+          $ref: '#/components/responses/AnomalyProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnomalyReviewInput'
+components:
+  securitySchemes:
+    AnomalySessionCookie:
+      type: apiKey
+      in: cookie
+      name: sentinel_session
+  parameters:
+    AnomalyTenantId:
+      name: tenant_id
+      in: path
+      required: true
+      schema: *id001
+    AnomalyCSRF:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    AnomalyIdempotency:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+    AnomalyCursor:
+      name: cursor
+      in: query
+      schema: &id002
+        type: string
+    AnomalyLimit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    AnomalyRunId:
+      name: run_id
+      in: path
+      required: true
+      schema: *id001
+    AnomalyDetectorId:
+      name: detector_id
+      in: path
+      required: true
+      schema: *id001
+    AnomalyEvaluationId:
+      name: evaluation_id
+      in: path
+      required: true
+      schema: *id001
+    AnomalyAssetId:
+      name: asset_id
+      in: path
+      required: true
+      schema: *id001
+    AnomalyBatchId:
+      name: batch_id
+      in: path
+      required: true
+      schema: *id001
+    AnomalyScoreId:
+      name: score_id
+      in: path
+      required: true
+      schema: *id001
+  responses:
+    AnomalyProblemResponse:
+      description: RFC 9457-style problem; trace_id is safe to share, raw sensor values and secrets are
+        omitted.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/AnomalyProblem'
+  schemas:
+    AnomalyFieldError:
+      type: object
+      additionalProperties: false
+      required:
+      - field
+      - message
+      properties:
+        field: *id002
+        message: *id002
+    AnomalyProblem:
+      type: object
+      additionalProperties: false
+      required:
+      - type
+      - title
+      - status
+      - detail
+      - code
+      - trace_id
+      - errors
+      properties:
+        type:
+          type: string
+          format: uri
+        title: *id002
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail: *id002
+        code: *id002
+        trace_id: *id002
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnomalyFieldError'
+    AnomalyBudget:
+      type: object
+      additionalProperties: false
+      required:
+      - max_seconds
+      - cpu_threads
+      - memory_mb
+      properties:
+        max_seconds:
+          type: integer
+          minimum: 30
+          maximum: 600
+          default: 300
+        cpu_threads:
+          type: integer
+          minimum: 1
+          maximum: 2
+          default: 2
+        memory_mb:
+          type: integer
+          minimum: 128
+          maximum: 2048
+          default: 512
+    AnomalyRunInput:
+      type: object
+      additionalProperties: false
+      required:
+      - dataset_id
+      - feature_set_id
+      - split_protocol_id
+      - seed
+      - budget
+      properties:
+        dataset_id: *id001
+        feature_set_id: *id001
+        split_protocol_id: *id001
+        seed:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        budget:
+          $ref: '#/components/schemas/AnomalyBudget'
+    AnomalyCohortSupport:
+      type: object
+      additionalProperties: false
+      required:
+      - fit_nominal
+      - calibration_nominal
+      - comparison_nominal
+      - comparison_non_nominal
+      - final_nominal
+      - final_non_nominal
+      - excluded_unstable
+      - excluded_invalid
+      properties:
+        fit_nominal: &id003
+          type: integer
+          minimum: 0
+        calibration_nominal: *id003
+        comparison_nominal: *id003
+        comparison_non_nominal: *id003
+        final_nominal: *id003
+        final_non_nominal: *id003
+        excluded_unstable: *id003
+        excluded_invalid: *id003
+    AnomalySourceManifest:
+      type: object
+      additionalProperties: false
+      required:
+      - dataset_id
+      - source_sha256
+      - source_url
+      - verification
+      - parser_version
+      - cohort_definition
+      properties:
+        dataset_id: *id001
+        source_sha256: &id005
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        source_url:
+          type: string
+          format: uri
+        verification:
+          type: string
+          enum:
+          - verified_reference_import
+        parser_version: *id002
+        cohort_definition:
+          type: string
+          enum:
+          - uci447_all_nominal_stable_v1
+    AnomalyMetricReport:
+      type: object
+      additionalProperties: false
+      required:
+      - nominal_count
+      - non_nominal_count
+      - excluded_count
+      - non_nominal_prevalence
+      - auroc
+      - auprc_average_precision
+      - precision_at_threshold
+      - recall_at_threshold
+      - false_alarm_fraction
+      - false_alarm_count
+      - threshold
+      - undefined_reasons
+      - score_orientation
+      - metric_version
+      properties:
+        nominal_count: *id003
+        non_nominal_count: *id003
+        excluded_count: *id003
+        non_nominal_prevalence: &id004
+          anyOf:
+          - type: number
+            minimum: 0
+            maximum: 1
+          - type: 'null'
+        auroc: *id004
+        auprc_average_precision: *id004
+        precision_at_threshold: *id004
+        recall_at_threshold: *id004
+        false_alarm_fraction: *id004
+        false_alarm_count: *id003
+        threshold: &id007
+          type: number
+        undefined_reasons:
+          type: array
+          items: *id002
+        score_orientation:
+          type: string
+          enum:
+          - higher_is_more_unusual
+        metric_version: *id002
+    AnomalyDevelopmentComparison:
+      type: object
+      additionalProperties: false
+      required:
+      - algorithm
+      - detector_id
+      - metrics
+      - fit_seconds
+      - peak_memory_mb
+      properties:
+        algorithm: &id006
+          type: string
+          enum:
+          - mad_distance
+          - isolation_forest
+        detector_id: *id001
+        metrics:
+          $ref: '#/components/schemas/AnomalyMetricReport'
+        fit_seconds:
+          type: number
+          minimum: 0
+        peak_memory_mb:
+          anyOf:
+          - type: number
+            minimum: 0
+          - type: 'null'
+    AnomalyRun:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - job_id
+      - status
+      - phase
+      - eligibility
+      - ineligible_reason
+      - failure_code
+      - source
+      - split_protocol_id
+      - support
+      - partition_sha256
+      - budget
+      - candidates
+      - created_at
+      properties:
+        id: *id001
+        job_id: *id001
+        status: &id009
+          type: string
+          enum:
+          - queued
+          - running
+          - succeeded
+          - failed
+          - cancelled
+          - dead_letter
+        phase:
+          type: string
+          enum:
+          - queued
+          - checking_cohort
+          - fitting
+          - calibrating
+          - comparing
+          - finished
+        eligibility:
+          type: string
+          enum:
+          - pending
+          - eligible
+          - ineligible
+        ineligible_reason:
+          anyOf:
+          - *id002
+          - type: 'null'
+        failure_code:
+          anyOf:
+          - *id002
+          - type: 'null'
+        source:
+          $ref: '#/components/schemas/AnomalySourceManifest'
+        split_protocol_id: *id001
+        support:
+          anyOf:
+          - $ref: '#/components/schemas/AnomalyCohortSupport'
+          - type: 'null'
+        partition_sha256:
+          anyOf:
+          - *id005
+          - type: 'null'
+        budget:
+          $ref: '#/components/schemas/AnomalyBudget'
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnomalyDevelopmentComparison'
+        created_at: &id008
+          type: string
+          format: date-time
+    AnomalySubmission:
+      type: object
+      additionalProperties: false
+      required:
+      - resource_id
+      - job_id
+      - status
+      - resource_url
+      - events_url
+      properties:
+        resource_id: *id001
+        job_id: *id001
+        status:
+          type: string
+          enum:
+          - queued
+        resource_url:
+          type: string
+          format: uri-reference
+        events_url:
+          type: string
+          format: uri-reference
+    AnomalyChannel:
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - unit
+      - sample_rate_hz
+      properties:
+        name: *id002
+        unit: *id002
+        sample_rate_hz:
+          type: number
+          exclusiveMinimum: 0
+    AnomalyDetector:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - run_id
+      - model_version
+      - algorithm
+      - profile_id
+      - extractor_version
+      - feature_schema_sha256
+      - artifact_sha256
+      - required_channels
+      - cycle_duration_seconds
+      - threshold
+      - threshold_rule
+      - calibration_count
+      - validation_scope
+      - source
+      - development_metrics
+      - frozen_at
+      - archived_at
+      properties:
+        id: *id001
+        run_id: *id001
+        model_version: *id002
+        algorithm: *id006
+        profile_id: *id001
+        extractor_version: *id002
+        feature_schema_sha256: *id005
+        artifact_sha256: *id005
+        required_channels:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnomalyChannel'
+        cycle_duration_seconds:
+          type: number
+          exclusiveMinimum: 0
+        threshold: *id007
+        threshold_rule:
+          type: string
+          enum:
+          - calibration_order_statistic_alpha_0.05_strict_gt
+        calibration_count:
+          type: integer
+          minimum: 20
+        validation_scope:
+          type: string
+          enum:
+          - single_reference_rig
+        source:
+          $ref: '#/components/schemas/AnomalySourceManifest'
+        development_metrics:
+          $ref: '#/components/schemas/AnomalyMetricReport'
+        frozen_at: *id008
+        archived_at:
+          anyOf:
+          - *id008
+          - type: 'null'
+    AnomalyEvaluationInput:
+      type: object
+      additionalProperties: false
+      required:
+      - split_protocol_id
+      - scope
+      - rationale
+      - external_exposure
+      properties:
+        split_protocol_id: *id001
+        scope:
+          type: string
+          enum:
+          - exploratory
+          - confirmatory
+        rationale:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        external_exposure:
+          $ref: '#/components/schemas/AnomalyExposureDeclaration'
+    AnomalyEvaluation:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - job_id
+      - detector_id
+      - split_protocol_id
+      - status
+      - scope
+      - metrics
+      - limitations
+      - created_at
+      - external_exposure
+      - evaluation_bundle_sha256
+      properties:
+        id: *id001
+        job_id: *id001
+        detector_id: *id001
+        split_protocol_id: *id001
+        status: *id009
+        scope:
+          type: string
+          enum:
+          - exploratory
+          - confirmatory
+        metrics:
+          anyOf:
+          - $ref: '#/components/schemas/AnomalyMetricReport'
+          - type: 'null'
+        limitations:
+          type: array
+          items: *id002
+        created_at: *id008
+        external_exposure:
+          $ref: '#/components/schemas/AnomalyExposureDeclaration'
+        evaluation_bundle_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+    AnomalySelectionInput:
+      type: object
+      additionalProperties: false
+      required:
+      - detector_id
+      - expected_current_selection_id
+      - acknowledge_external_domain
+      - reason
+      properties:
+        detector_id: *id001
+        expected_current_selection_id:
+          anyOf:
+          - *id001
+          - type: 'null'
+        acknowledge_external_domain:
+          type: boolean
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    AnomalySelection:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - asset_id
+      - detector_id
+      - model_version
+      - previous_selection_id
+      - source_scope
+      - reason
+      - selected_by
+      - selected_at
+      - retired_at
+      properties:
+        id: *id001
+        asset_id: *id001
+        detector_id: *id001
+        model_version: *id002
+        previous_selection_id:
+          anyOf:
+          - *id001
+          - type: 'null'
+        source_scope:
+          type: string
+          enum:
+          - reference_rig
+          - external_domain
+          - synthetic_demo
+        reason: *id002
+        selected_by: *id001
+        selected_at: *id008
+        retired_at:
+          anyOf:
+          - *id008
+          - type: 'null'
+    AnomalySelectionState:
+      type: object
+      additionalProperties: false
+      required:
+      - active
+      properties:
+        active:
+          anyOf:
+          - $ref: '#/components/schemas/AnomalySelection'
+          - type: 'null'
+    AnomalyBatchInput:
+      type: object
+      additionalProperties: false
+      required:
+      - asset_id
+      - dataset_id
+      - expected_selection_id
+      - mode
+      properties:
+        asset_id: *id001
+        dataset_id: *id001
+        expected_selection_id: *id001
+        mode:
+          type: string
+          enum:
+          - batch
+          - paced_replay
+    AnomalyCompatibilityCheck:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - passed
+      - detail
+      properties:
+        code: *id002
+        passed:
+          type: boolean
+        detail: *id002
+    AnomalyCompatibility:
+      type: object
+      additionalProperties: false
+      required:
+      - compatible
+      - profile_id
+      - extractor_version
+      - checks
+      properties:
+        compatible:
+          type: boolean
+        profile_id: *id001
+        extractor_version: *id002
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnomalyCompatibilityCheck'
+    AnomalyPartitionOverlap:
+      type: object
+      additionalProperties: false
+      required:
+      - fit
+      - calibration
+      - comparison
+      - holdout
+      - external
+      properties:
+        fit: *id003
+        calibration: *id003
+        comparison: *id003
+        holdout: *id003
+        external: *id003
+    AnomalyBatch:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - job_id
+      - status
+      - asset_id
+      - dataset_id
+      - selection_id
+      - detector_id
+      - model_version
+      - artifact_sha256
+      - source_sha256
+      - source_scope
+      - simulation
+      - mode
+      - compatibility
+      - partition_overlap
+      - completed_cycles
+      - total_cycles
+      - flagged_cycles
+      - created_at
+      properties:
+        id: *id001
+        job_id: *id001
+        status: *id009
+        asset_id: *id001
+        dataset_id: *id001
+        selection_id: *id001
+        detector_id: *id001
+        model_version: *id002
+        artifact_sha256: *id005
+        source_sha256: *id005
+        source_scope:
+          type: string
+          enum:
+          - reference_rig
+          - external_domain
+          - synthetic_demo
+        simulation:
+          type: boolean
+        mode:
+          type: string
+          enum:
+          - batch
+          - paced_replay
+        compatibility:
+          $ref: '#/components/schemas/AnomalyCompatibility'
+        partition_overlap:
+          $ref: '#/components/schemas/AnomalyPartitionOverlap'
+        completed_cycles: *id003
+        total_cycles: *id003
+        flagged_cycles: *id003
+        created_at: *id008
+    AnomalyFeatureDeviation:
+      type: object
+      additionalProperties: false
+      required:
+      - feature
+      - unit
+      - value
+      - training_median
+      - training_scale
+      - absolute_standardized_deviation
+      - zero_mad
+      properties:
+        feature: *id002
+        unit: *id002
+        value: *id007
+        training_median: *id007
+        training_scale:
+          type: number
+          exclusiveMinimum: 0
+        absolute_standardized_deviation:
+          type: number
+          minimum: 0
+        zero_mad:
+          type: boolean
+    AnomalyExplanation:
+      type: object
+      additionalProperties: false
+      required:
+      - method
+      - method_version
+      - summary
+      - top_features
+      - causal_claim
+      properties:
+        method:
+          type: string
+          enum:
+          - mad_score_deviation
+          - isolation_robust_feature_context
+        method_version: *id002
+        summary: *id002
+        top_features:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/AnomalyFeatureDeviation'
+        causal_claim:
+          const: false
+    AnomalyReviewInput:
+      type: object
+      additionalProperties: false
+      required:
+      - disposition
+      - note
+      properties:
+        disposition:
+          type: string
+          enum:
+          - acknowledged
+          - needs_inspection
+          - dismissed
+        note:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    AnomalyReview:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - score_id
+      - disposition
+      - note
+      - reviewed_by
+      - created_at
+      properties:
+        id: *id001
+        score_id: *id001
+        disposition:
+          type: string
+          enum:
+          - acknowledged
+          - needs_inspection
+          - dismissed
+        note: *id002
+        reviewed_by: *id001
+        created_at: *id008
+    AnomalyScore:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - batch_id
+      - dataset_id
+      - cycle_id
+      - source_cycle_key
+      - detector_id
+      - model_version
+      - artifact_sha256
+      - source_sha256
+      - score
+      - threshold
+      - flagged
+      - evaluation_role
+      - source_scope
+      - simulation
+      - explanation
+      - latest_review
+      - created_at
+      properties:
+        id: *id001
+        batch_id: *id001
+        dataset_id: *id001
+        cycle_id: *id001
+        source_cycle_key: *id002
+        detector_id: *id001
+        model_version: *id002
+        artifact_sha256: *id005
+        source_sha256: *id005
+        score: *id007
+        threshold: *id007
+        flagged:
+          type: boolean
+        evaluation_role:
+          type: string
+          enum:
+          - fit
+          - calibration
+          - comparison
+          - holdout
+          - external
+        source_scope:
+          type: string
+          enum:
+          - reference_rig
+          - external_domain
+          - synthetic_demo
+        simulation:
+          type: boolean
+        explanation:
+          $ref: '#/components/schemas/AnomalyExplanation'
+        latest_review:
+          anyOf:
+          - $ref: '#/components/schemas/AnomalyReview'
+          - type: 'null'
+        created_at: *id008
+    AnomalyRunPage:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnomalyRun'
+        next_cursor:
+          anyOf:
+          - *id002
+          - type: 'null'
+    AnomalyDetectorPage:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnomalyDetector'
+        next_cursor:
+          anyOf:
+          - *id002
+          - type: 'null'
+    AnomalyBatchPage:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnomalyBatch'
+        next_cursor:
+          anyOf:
+          - *id002
+          - type: 'null'
+    AnomalyScorePage:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnomalyScore'
+        next_cursor:
+          anyOf:
+          - *id002
+          - type: 'null'
+    AnomalyReviewPage:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnomalyReview'
+        next_cursor:
+          anyOf:
+          - *id002
+          - type: 'null'
+    AnomalyExposureDeclaration:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - notes
+      properties:
+        status:
+          type: string
+          enum:
+          - none_declared
+          - known
+          - uncertain
+          description: Authenticated declaration, not technically verified. Known or uncertain selection
+            exposure requires exploratory evaluation.
+        notes:
+          type: string
+          maxLength: 2000

@@ -1,0 +1,3161 @@
+openapi: 3.1.0
+info:
+  title: Sentinel Signals implementation contract
+  version: 0.1.0
+  description: 'Proposed contract, not an implemented service. Shared auth: /api/v1/auth/register,
+    login, logout, csrf and /api/v1/me. HttpOnly sentinel_session cookie; X-CSRF-Token
+    on every mutation including pre-auth login. Roles owner/editor/viewer. Shared
+    core.sql precedes domain schema. Idempotency key is scoped by tenant, actor and
+    operation; changed payload returns 409. Errors use application/problem+json with
+    code, trace_id and field errors. Typical errors: 400 malformed request, 401 unauthenticated,
+    403 unauthorized, 404 inaccessible resource, 409 state/idempotency/holdout conflict,
+    413 quota, 422 schema/model incompatibility, 503 temporarily unavailable. All
+    measurements are actual; null means unavailable, not zero.'
+servers:
+- url: http://127.0.0.1:8103
+security:
+- sessionCookie: []
+paths:
+  /api/v1/tenants/{tenant_id}/profiles:
+    get:
+      operationId: listProfiles
+      summary: List approved sensor profiles
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfilePage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/assets:
+    get:
+      operationId: listAssets
+      summary: List assets
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+    post:
+      operationId: createAsset
+      summary: Register an asset
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetInput'
+  /api/v1/tenants/{tenant_id}/assets/{asset_id}:
+    get:
+      operationId: getAsset
+      summary: Read asset and active model
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/AssetId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+    patch:
+      operationId: updateAsset
+      summary: Edit or archive asset metadata
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/AssetId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetPatch'
+  /api/v1/tenants/{tenant_id}/datasets:
+    get:
+      operationId: listDatasets
+      summary: List datasets
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - name: asset_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+    post:
+      operationId: uploadDataset
+      summary: Upload a supported archive and validate asynchronously
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UploadRequest'
+  /api/v1/tenants/{tenant_id}/datasets/reference:
+    post:
+      operationId: importReference
+      summary: Import only the allowlisted official reference
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped. Mutation replay rechecks authorization.
+        Use only the configured trusted UCI source and verified source/member manifest hashes. Only this importer
+        may grant reference_uci447; copying an archive into a user-declared asset does not validate that asset as
+        a physical laboratory reference.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReferenceImport'
+  /api/v1/tenants/{tenant_id}/datasets/{dataset_id}:
+    get:
+      operationId: getDataset
+      summary: Read validation findings
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/DatasetId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dataset'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+    delete:
+      operationId: deleteDataset
+      summary: deleteDataset
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      - $ref: '#/components/parameters/DatasetId'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      description: Owner only. Reject while active dependent jobs or retained model
+        lineage require raw data; return explicit conflict details. Authorized cleanup
+        is a staged job preserving safe provenance and setting stored-file status
+        deleted.
+  /api/v1/tenants/{tenant_id}/datasets/{dataset_id}/validation:
+    post:
+      operationId: validateDataset
+      summary: Retry a failed technical validation
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/DatasetId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/datasets/{dataset_id}/cycles:
+    get:
+      operationId: listCycles
+      summary: List cycle identities and findings
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/DatasetId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CyclePage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/cycles/{cycle_id}/signals:
+    get:
+      operationId: getSignals
+      summary: Read native-rate signal data or display downsample
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CycleId'
+      - name: max_points
+        in: query
+        schema:
+          type: integer
+          minimum: 100
+          maximum: 6000
+          default: 1500
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Signals'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/datasets/{dataset_id}/features:
+    post:
+      operationId: extractFeatures
+      summary: Schedule deterministic feature extraction
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/DatasetId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeatureRequest'
+  /api/v1/tenants/{tenant_id}/feature-sets/{feature_set_id}:
+    get:
+      operationId: getFeatureSet
+      summary: Read feature artifact metadata
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/FeatureSetId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeatureSet'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/split-protocols:
+    post:
+      operationId: createSplit
+      summary: Freeze an auditable cycle partition
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped. Mutation replay rechecks authorization.
+        Resolve stable native-cycle identities across archive aliases/reimports. A new seed or protocol does not reset
+        prior development/inspection/final exposure; windows inherit the original cycle group.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SplitProtocol'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SplitRequest'
+    get:
+      operationId: listSplits
+      summary: List dataset split protocols
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped. Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - name: dataset_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SplitProtocolPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/experiments:
+    post:
+      operationId: runExperiment
+      summary: Run bounded development-only candidates
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExperimentRequest'
+    get:
+      operationId: listExperiments
+      summary: List experiments
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExperimentPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/experiments/{experiment_id}:
+    get:
+      operationId: getExperiment
+      summary: Read actual development results
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ExperimentId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Experiment'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/models:
+    get:
+      operationId: listModels
+      summary: List candidate model versions
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/models/{model_id}:
+    get:
+      operationId: getModel
+      summary: Read immutable model metadata
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ModelId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/models/{model_id}/freeze:
+    post:
+      operationId: freezeModel
+      summary: Freeze artifact and configuration hashes
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ModelId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FreezeRequest'
+  /api/v1/tenants/{tenant_id}/models/{model_id}/evaluations:
+    post:
+      operationId: evaluateModel
+      summary: Schedule a permitted release evaluation
+      description: 'Minimum role: owner. All resource lookups are tenant-scoped. Mutation replay rechecks authorization.
+        Freeze selected model and any compatible predeclared baselines into one job bundle. Serialize canonical group
+        keys and check sentinel_evaluation_exposures across datasets/protocols before atomically reserving all final
+        groups with the job. Any prior development/inspection/final or known/uncertain external selection exposure
+        rejects confirmatory scope with 409; explicit exploratory evaluation remains permitted. Only the same logical
+        job and bundle hash may resume.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ModelId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluationRequest'
+  /api/v1/tenants/{tenant_id}/evaluations/{evaluation_id}:
+    get:
+      operationId: getEvaluation
+      summary: Read release evaluation and limitations
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/EvaluationId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evaluation'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/assets/{asset_id}/deployments:
+    get:
+      operationId: listDeployments
+      summary: Read deployment and rollback history
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/AssetId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeploymentPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+    post:
+      operationId: promoteModel
+      summary: Atomically promote a frozen evaluated model
+      description: 'Minimum role: owner. All resource lookups are tenant-scoped. Mutation
+        replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/AssetId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deployment'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeploymentRequest'
+  /api/v1/tenants/{tenant_id}/assets/{asset_id}/rollback:
+    post:
+      operationId: rollbackModel
+      summary: Create a deployment from an earlier asset release
+      description: 'Minimum role: owner. All resource lookups are tenant-scoped. Mutation
+        replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/AssetId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deployment'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RollbackRequest'
+  /api/v1/tenants/{tenant_id}/compatibility-checks:
+    post:
+      operationId: checkCompatibility
+      summary: Check structure separately from validated domain
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatibilityReport'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompatibilityRequest'
+  /api/v1/tenants/{tenant_id}/inference-batches:
+    post:
+      operationId: inferBatch
+      summary: Schedule compatible batch or paced local replay
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InferenceRequest'
+    get:
+      operationId: listBatches
+      summary: List actual and simulated batches
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - name: asset_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: simulation
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InferenceBatchPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/inference-batches/{batch_id}:
+    get:
+      operationId: getBatch
+      summary: Read batch progress and provenance
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/BatchId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InferenceBatch'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/predictions:
+    get:
+      operationId: listPredictions
+      summary: List predictions and acknowledgement state
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - name: batch_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: acknowledged
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PredictionPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/predictions/{prediction_id}:
+    get:
+      operationId: getPrediction
+      summary: Read prediction and explanation
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/PredictionId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Prediction'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/predictions/{prediction_id}/acknowledgements:
+    post:
+      operationId: acknowledgePrediction
+      summary: Record seen status without inventing ground truth
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/PredictionId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Prediction'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Acknowledgement'
+  /api/v1/tenants/{tenant_id}/predictions/{prediction_id}/explanations:
+    post:
+      operationId: explainPrediction
+      summary: Schedule bounded model-specific explanation
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/PredictionId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/predictions/{prediction_id}/label-requests:
+    post:
+      operationId: requestLabel
+      summary: Ask for a source-backed human label
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/PredictionId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelRequest'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelRequestInput'
+  /api/v1/tenants/{tenant_id}/label-requests:
+    get:
+      operationId: listLabelRequests
+      summary: List annotation tasks
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelRequestPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/label-requests/{label_request_id}/annotations:
+    post:
+      operationId: submitAnnotation
+      summary: Submit a label with provenance
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/LabelRequestId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '201':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Annotation'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnnotationInput'
+  /api/v1/tenants/{tenant_id}/annotations/{annotation_id}/review:
+    post:
+      operationId: reviewAnnotation
+      summary: Accept or reject an annotation separately
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/AnnotationId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Annotation'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnnotationReview'
+  /api/v1/tenants/{tenant_id}/monitoring-runs:
+    post:
+      operationId: runMonitoring
+      summary: Measure batch quality and label-backed outcomes
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '202':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MonitoringRequest'
+    get:
+      operationId: listMonitoring
+      summary: List reports with simulation separation
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - name: simulation
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitoringRunPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/monitoring-runs/{monitoring_id}:
+    get:
+      operationId: getMonitoring
+      summary: Read real monitoring results
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/MonitoringId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitoringRun'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/jobs/{job_id}:
+    get:
+      operationId: getJob
+      summary: Read shared durable job state
+      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/jobs/{job_id}/cancel:
+    post:
+      operationId: cancelJob
+      summary: Request cooperative cancellation
+      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+        Mutation replay rechecks authorization.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/JobId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancellationReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelRequest'
+  /api/v1/tenants/{tenant_id}/events:
+    get:
+      operationId: tenantEvents
+      summary: Shared authorized SSE stream; reconnect with resync on expired cursor
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - name: Last-Event-ID
+        in: header
+        schema:
+          type: string
+          maxLength: 100
+      responses:
+        '200':
+          description: Persisted tenant events with monotonic id, event type and JSON
+            data; heartbeat comments carry no fake progress.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/files/{file_id}:
+    get:
+      operationId: getArtifact
+      summary: Download an authorized available artifact
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: File bytes; attachment disposition and safe filename. Never
+            a server filesystem path.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/settings:
+    get:
+      operationId: getSettings
+      summary: getSettings
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+    patch:
+      operationId: updateOwnerSettings
+      summary: updateOwnerSettings
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingsPatch'
+      description: Owner only. Bound requested limits by machine/server safety caps.
+        Changes do not alter already-running job budgets.
+  /api/v1/tenants/{tenant_id}/jobs:
+    get:
+      operationId: listJobs
+      summary: listJobs
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - queued
+          - running
+          - succeeded
+          - failed
+          - cancelled
+          - dead_letter
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: sentinel_session
+      description: HttpOnly session cookie; frontend uses credentials and CSRF. Align
+        actual cookie name with shared runtime configuration.
+  parameters:
+    TenantId:
+      name: tenant_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+        maxLength: 1000
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    CSRF:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+        maxLength: 256
+    Idempotency:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+    AssetId:
+      name: asset_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DatasetId:
+      name: dataset_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CycleId:
+      name: cycle_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    FeatureSetId:
+      name: feature_set_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ExperimentId:
+      name: experiment_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ModelId:
+      name: model_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EvaluationId:
+      name: evaluation_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BatchId:
+      name: batch_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PredictionId:
+      name: prediction_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    LabelRequestId:
+      name: label_request_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AnnotationId:
+      name: annotation_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MonitoringId:
+      name: monitoring_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    FieldError:
+      type: object
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+          maxLength: 500
+        message:
+          type: string
+          maxLength: 500
+      required:
+      - field
+      - message
+    ExposureDeclaration:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - notes
+      properties:
+        status:
+          type: string
+          enum:
+          - none_declared
+          - known
+          - uncertain
+          description: Authenticated actor declaration about external use/viewing of evaluation labels or outcomes for
+            selection. This is not technically verified.
+        notes:
+          type: string
+          maxLength: 2000
+          description: Explain known exposure, uncertainty and reviewer/selector overlap; an empty note is permitted
+            only when none is declared.
+    Problem:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+          maxLength: 500
+        status:
+          type: integer
+        detail:
+          type: string
+          maxLength: 2000
+        instance:
+          type: string
+          maxLength: 500
+        code:
+          type: string
+          maxLength: 80
+        trace_id:
+          type: string
+          maxLength: 100
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+      required:
+      - type
+      - title
+      - status
+      - detail
+      - code
+      - trace_id
+    Job:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          maxLength: 80
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - succeeded
+          - failed
+          - cancelled
+          - dead_letter
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+        stage:
+          type: string
+          maxLength: 100
+        completed_items:
+          type: integer
+          minimum: 0
+        total_items:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        cancel_requested:
+          type: boolean
+        error_code:
+          anyOf:
+          - type: string
+            maxLength: 80
+          - type: 'null'
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - kind
+      - status
+      - progress
+      - stage
+      - completed_items
+      - total_items
+      - cancel_requested
+      - error_code
+      - updated_at
+    JobReceipt:
+      type: object
+      additionalProperties: false
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        resource_id:
+          type: string
+          format: uuid
+        resource_type:
+          type: string
+          enum:
+          - dataset
+          - feature_set
+          - experiment
+          - evaluation
+          - inference_batch
+          - explanation
+          - monitoring_run
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - succeeded
+      required:
+      - job_id
+      - resource_id
+      - resource_type
+      - status
+    Channel:
+      type: object
+      additionalProperties: false
+      properties:
+        sensor_id:
+          type: string
+          maxLength: 40
+        unit:
+          type: string
+          maxLength: 40
+        sample_rate_hz:
+          type: number
+          exclusiveMinimum: 0
+        samples_per_cycle:
+          type: integer
+          minimum: 1
+      required:
+      - sensor_id
+      - unit
+      - sample_rate_hz
+      - samples_per_cycle
+    Profile:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        schema_key:
+          type: string
+          maxLength: 80
+        version:
+          type: integer
+          minimum: 1
+        duration_seconds:
+          type: number
+          exclusiveMinimum: 0
+        channels:
+          type: array
+          items:
+            $ref: '#/components/schemas/Channel'
+      required:
+      - id
+      - schema_key
+      - version
+      - duration_seconds
+      - channels
+    AssetInput:
+      type: object
+      additionalProperties: false
+      properties:
+        identifier:
+          type: string
+          maxLength: 80
+        name:
+          type: string
+          maxLength: 160
+        location_label:
+          type: string
+          maxLength: 160
+        profile_id:
+          type: string
+          format: uuid
+        provenance:
+          type: string
+          enum:
+          - user_declared
+          - synthetic_demo
+          description: User declaration only. reference_uci447 is server-assigned exclusively by the trusted importer
+            after source/member manifest hashes are verified.
+        domain_notes:
+          type: string
+          maxLength: 2000
+      required:
+      - identifier
+      - name
+      - profile_id
+      - provenance
+      - domain_notes
+    Asset:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        identifier:
+          type: string
+          maxLength: 80
+        name:
+          type: string
+          maxLength: 160
+        location_label:
+          type: string
+          maxLength: 160
+        profile_id:
+          type: string
+          format: uuid
+        provenance:
+          type: string
+          enum:
+          - reference_uci447
+          - user_declared
+          - synthetic_demo
+          description: Server-derived; verified reference status requires trusted source/member hash checks. Neither
+            a filename nor a caller manifest grants it.
+          readOnly: true
+        domain_notes:
+          type: string
+          maxLength: 2000
+        archived_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        active_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - identifier
+      - name
+      - location_label
+      - profile_id
+      - provenance
+      - domain_notes
+      - archived_at
+      - active_model_id
+      - created_at
+    AssetPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 160
+        location_label:
+          type: string
+          maxLength: 160
+        domain_notes:
+          type: string
+          maxLength: 2000
+        archived:
+          type: boolean
+      required: []
+    ExchangeManifest:
+      type: object
+      additionalProperties: false
+      properties:
+        schema_key:
+          type: string
+          enum:
+          - hydraulic-cycle-v1
+        schema_version:
+          type: integer
+          const: 1
+        duration_seconds:
+          type: number
+          const: 60
+        channels:
+          type: array
+          items:
+            $ref: '#/components/schemas/Channel'
+        provenance:
+          type: string
+          enum:
+          - user_declared
+          - synthetic_demo
+        domain_notes:
+          type: string
+          maxLength: 2000
+      required:
+      - schema_key
+      - schema_version
+      - duration_seconds
+      - channels
+      - provenance
+      - domain_notes
+    Finding:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          maxLength: 80
+        severity:
+          type: string
+          enum:
+          - error
+          - warning
+        cycle_key:
+          anyOf:
+          - type: string
+            maxLength: 100
+          - type: 'null'
+        sensor_id:
+          anyOf:
+          - type: string
+            maxLength: 40
+          - type: 'null'
+        message:
+          type: string
+          maxLength: 1000
+      required:
+      - code
+      - severity
+      - cycle_key
+      - sensor_id
+      - message
+    ValidationReport:
+      type: object
+      additionalProperties: false
+      properties:
+        accepted_cycles:
+          type: integer
+          minimum: 0
+        quarantined_cycles:
+          type: integer
+          minimum: 0
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+        schema_compatible:
+          type: boolean
+      required:
+      - accepted_cycles
+      - quarantined_cycles
+      - findings
+      - schema_compatible
+    Dataset:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        asset_id:
+          type: string
+          format: uuid
+        profile_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 160
+        format:
+          type: string
+          enum:
+          - uci447_zip
+          - sentinel_long_csv_zip
+        status:
+          type: string
+          enum:
+          - uploaded
+          - validating
+          - valid
+          - invalid
+          - quarantined
+          - deleted
+        provenance:
+          type: string
+          enum:
+          - reference_uci447
+          - user_declared
+          - synthetic_demo
+          description: Server-derived; verified reference status requires trusted source/member hash checks. Neither
+            a filename nor a caller manifest grants it.
+          readOnly: true
+        source_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        validation:
+          anyOf:
+          - $ref: '#/components/schemas/ValidationReport'
+          - type: 'null'
+        validation_job_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - asset_id
+      - profile_id
+      - name
+      - format
+      - status
+      - provenance
+      - source_sha256
+      - validation
+      - validation_job_id
+      - created_at
+    UploadRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        archive:
+          type: string
+          format: binary
+        asset_id:
+          type: string
+          format: uuid
+        profile_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 160
+        format:
+          type: string
+          enum:
+          - uci447_zip
+          - sentinel_long_csv_zip
+      required:
+      - archive
+      - asset_id
+      - profile_id
+      - name
+      - format
+    ReferenceImport:
+      type: object
+      additionalProperties: false
+      properties:
+        asset_id:
+          type: string
+          format: uuid
+        profile_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 160
+      required:
+      - asset_id
+      - profile_id
+    Cycle:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        dataset_id:
+          type: string
+          format: uuid
+        source_cycle_key:
+          type: string
+          maxLength: 100
+        validation_status:
+          type: string
+          enum:
+          - valid
+          - quarantined
+        reference_target:
+          anyOf:
+          - type: integer
+            enum:
+            - 0
+            - 1
+            - 2
+          - type: 'null'
+      required:
+      - id
+      - dataset_id
+      - source_cycle_key
+      - validation_status
+      - reference_target
+    SignalPoint:
+      type: object
+      additionalProperties: false
+      properties:
+        t_seconds:
+          type: number
+        value:
+          type: number
+      required:
+      - t_seconds
+      - value
+    SignalSeries:
+      type: object
+      additionalProperties: false
+      properties:
+        sensor_id:
+          type: string
+          maxLength: 40
+        unit:
+          type: string
+          maxLength: 40
+        sample_rate_hz:
+          type: number
+        sample_count:
+          type: integer
+          minimum: 0
+        downsampled_for_display:
+          type: boolean
+        display_method:
+          type: string
+          maxLength: 80
+        points:
+          type: array
+          items:
+            $ref: '#/components/schemas/SignalPoint'
+      required:
+      - sensor_id
+      - unit
+      - sample_rate_hz
+      - sample_count
+      - downsampled_for_display
+      - display_method
+      - points
+    Signals:
+      type: object
+      additionalProperties: false
+      properties:
+        cycle_id:
+          type: string
+          format: uuid
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/SignalSeries'
+      required:
+      - cycle_id
+      - series
+    FeatureRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        extractor_version:
+          type: string
+          maxLength: 80
+        profile:
+          type: string
+          enum:
+          - low_memory_v1
+          - full_physical_v1
+      required:
+      - extractor_version
+      - profile
+    FeatureSet:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        dataset_id:
+          type: string
+          format: uuid
+        job_id:
+          type: string
+          format: uuid
+        extractor_version:
+          type: string
+          maxLength: 80
+        columns:
+          type: array
+          items:
+            type: string
+            maxLength: 120
+        artifact_file_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+      required:
+      - id
+      - dataset_id
+      - job_id
+      - extractor_version
+      - columns
+      - artifact_file_id
+    SplitRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        dataset_id:
+          type: string
+          format: uuid
+        method:
+          type: string
+          enum:
+          - cycle_stratified
+          - cycle_index_sensitivity
+        seed:
+          type: integer
+        holdout_fraction:
+          type: number
+          minimum: 0.1
+          maximum: 0.3
+        cv_folds:
+          type: integer
+          minimum: 3
+          maximum: 5
+      required:
+      - dataset_id
+      - method
+      - seed
+      - holdout_fraction
+      - cv_folds
+    SplitProtocol:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        dataset_id:
+          type: string
+          format: uuid
+        method:
+          type: string
+          maxLength: 80
+        assignment_sha256:
+          type: string
+          maxLength: 64
+        development_cycles:
+          type: integer
+          minimum: 0
+        holdout_cycles:
+          type: integer
+          minimum: 0
+        holdout_state:
+          type: string
+          enum:
+          - sealed
+          - evaluated
+          - consumed
+        limitations:
+          type: array
+          items:
+            type: string
+            maxLength: 500
+      required:
+      - id
+      - dataset_id
+      - method
+      - assignment_sha256
+      - development_cycles
+      - holdout_cycles
+      - holdout_state
+      - limitations
+    Candidate:
+      type: object
+      additionalProperties: false
+      properties:
+        algorithm:
+          type: string
+          enum:
+          - dummy
+          - logistic_regression
+          - random_forest
+          - hist_gradient_boosting
+        regularization_c:
+          type: number
+          exclusiveMinimum: 0
+        n_estimators:
+          type: integer
+          minimum: 10
+          maximum: 300
+        max_depth:
+          type: integer
+          minimum: 1
+          maximum: 16
+      required:
+      - algorithm
+    ResourceBudget:
+      type: object
+      additionalProperties: false
+      properties:
+        cpu_threads:
+          type: integer
+          minimum: 1
+          maximum: 4
+        max_seconds:
+          type: integer
+          minimum: 30
+          maximum: 3600
+        max_candidates:
+          type: integer
+          minimum: 1
+          maximum: 5
+      required:
+      - cpu_threads
+      - max_seconds
+      - max_candidates
+    ExperimentRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        feature_set_id:
+          type: string
+          format: uuid
+        split_protocol_id:
+          type: string
+          format: uuid
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/Candidate'
+          minItems: 1
+          maxItems: 5
+        resource_budget:
+          $ref: '#/components/schemas/ResourceBudget'
+      required:
+      - feature_set_id
+      - split_protocol_id
+      - candidates
+      - resource_budget
+    ClassMetric:
+      type: object
+      additionalProperties: false
+      properties:
+        class_id:
+          type: integer
+          enum:
+          - 0
+          - 1
+          - 2
+        support:
+          type: integer
+          minimum: 0
+        precision:
+          anyOf:
+          - type: number
+          - type: 'null'
+        recall:
+          anyOf:
+          - type: number
+          - type: 'null'
+        f1:
+          anyOf:
+          - type: number
+          - type: 'null'
+      required:
+      - class_id
+      - support
+      - precision
+      - recall
+      - f1
+    Metrics:
+      type: object
+      additionalProperties: false
+      properties:
+        macro_f1:
+          type: number
+        balanced_accuracy:
+          type: number
+        class_metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClassMetric'
+        confusion_matrix:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items:
+            type: array
+            minItems: 3
+            maxItems: 3
+            items:
+              type: integer
+              minimum: 0
+        cycle_count:
+          type: integer
+          minimum: 0
+        latency_ms_p95:
+          anyOf:
+          - type: number
+          - type: 'null'
+        peak_memory_mb:
+          anyOf:
+          - type: number
+          - type: 'null'
+        warnings:
+          type: array
+          items:
+            type: string
+            maxLength: 500
+      required:
+      - macro_f1
+      - balanced_accuracy
+      - class_metrics
+      - confusion_matrix
+      - cycle_count
+      - latency_ms_p95
+      - peak_memory_mb
+      - warnings
+    Experiment:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        feature_set_id:
+          type: string
+          format: uuid
+        split_protocol_id:
+          type: string
+          format: uuid
+        job_id:
+          type: string
+          format: uuid
+        candidate_model_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        development_metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/Metrics'
+      required:
+      - id
+      - feature_set_id
+      - split_protocol_id
+      - job_id
+      - candidate_model_ids
+      - development_metrics
+    Model:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 160
+        algorithm:
+          type: string
+          maxLength: 80
+        profile_id:
+          type: string
+          format: uuid
+        artifact_sha256:
+          type: string
+          maxLength: 64
+        extractor_version:
+          type: string
+          maxLength: 80
+        required_channels:
+          type: array
+          items:
+            $ref: '#/components/schemas/Channel'
+        validation_scope:
+          type: string
+          enum:
+          - single_reference_rig
+          - user_declared_unvalidated
+          - synthetic_only
+          - mixed_unvalidated
+          readOnly: true
+          description: Derived from actual verified training provenance, separately from measured evaluation success;
+            never defaults to reference-rig status.
+        development_metrics:
+          $ref: '#/components/schemas/Metrics'
+        frozen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        archived_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+      required:
+      - id
+      - name
+      - algorithm
+      - profile_id
+      - artifact_sha256
+      - extractor_version
+      - required_channels
+      - validation_scope
+      - development_metrics
+      - frozen_at
+      - archived_at
+    FreezeRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_artifact_sha256:
+          type: string
+          maxLength: 64
+      required:
+      - expected_artifact_sha256
+    EvaluationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        split_protocol_id:
+          type: string
+          format: uuid
+        scope:
+          type: string
+          enum:
+          - confirmatory
+          - exploratory
+        limitations:
+          type: string
+          maxLength: 2000
+        baseline_model_ids:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          default: []
+          items:
+            type: string
+            format: uuid
+          description: Compatible frozen baselines declared before unsealing; included in the same immutable evaluation
+            bundle, not selected after final results.
+        external_exposure:
+          $ref: '#/components/schemas/ExposureDeclaration'
+      required:
+      - split_protocol_id
+      - scope
+      - limitations
+      - external_exposure
+    Evaluation:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+        split_protocol_id:
+          type: string
+          format: uuid
+        job_id:
+          type: string
+          format: uuid
+        scope:
+          type: string
+          enum:
+          - confirmatory
+          - exploratory
+        metrics:
+          anyOf:
+          - $ref: '#/components/schemas/Metrics'
+          - type: 'null'
+        limitations:
+          type: string
+          maxLength: 2000
+        evaluation_bundle_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Hash of the complete frozen bundle persisted in the logical job payload.
+        external_exposure:
+          $ref: '#/components/schemas/ExposureDeclaration'
+        baseline_results:
+          type: array
+          maxItems: 3
+          items:
+            type: object
+            additionalProperties: false
+            required:
+            - model_id
+            - metrics
+            properties:
+              model_id:
+                type: string
+                format: uuid
+              metrics:
+                anyOf:
+                - $ref: '#/components/schemas/Metrics'
+                - type: 'null'
+          description: Only predeclared baseline results from the same bundle; null metrics are pending/unavailable,
+            never fabricated zeros.
+      required:
+      - id
+      - model_id
+      - split_protocol_id
+      - job_id
+      - scope
+      - metrics
+      - limitations
+      - evaluation_bundle_sha256
+      - external_exposure
+      - baseline_results
+    DeploymentRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        model_id:
+          type: string
+          format: uuid
+        evaluation_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 2000
+      required:
+      - model_id
+      - evaluation_id
+      - reason
+    Deployment:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        asset_id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+        evaluation_id:
+          type: string
+          format: uuid
+        previous_deployment_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+        reason:
+          type: string
+          maxLength: 2000
+        activated_at:
+          type: string
+          format: date-time
+        retired_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+      required:
+      - id
+      - asset_id
+      - model_id
+      - evaluation_id
+      - previous_deployment_id
+      - reason
+      - activated_at
+      - retired_at
+    RollbackRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        previous_deployment_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 2000
+      required:
+      - previous_deployment_id
+      - reason
+    CompatibilityRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        dataset_id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+      required:
+      - dataset_id
+      - model_id
+    CompatibilityReport:
+      type: object
+      additionalProperties: false
+      properties:
+        schema_compatible:
+          type: boolean
+        validated_domain:
+          type: boolean
+        required_channels:
+          type: array
+          items:
+            $ref: '#/components/schemas/Channel'
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+        scope_warning:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+      required:
+      - schema_compatible
+      - validated_domain
+      - required_channels
+      - findings
+      - scope_warning
+    InferenceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        asset_id:
+          type: string
+          format: uuid
+        dataset_id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum:
+          - batch
+          - paced_replay
+        replay_interval_ms:
+          type: integer
+          minimum: 100
+          maximum: 5000
+        acknowledge_external_domain:
+          type: boolean
+      required:
+      - asset_id
+      - dataset_id
+      - model_id
+      - mode
+      - acknowledge_external_domain
+    InferenceBatch:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        asset_id:
+          type: string
+          format: uuid
+        dataset_id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+        job_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum:
+          - batch
+          - paced_replay
+        simulation:
+          type: boolean
+        compatibility:
+          $ref: '#/components/schemas/CompatibilityReport'
+        prediction_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - asset_id
+      - dataset_id
+      - model_id
+      - job_id
+      - mode
+      - simulation
+      - compatibility
+      - prediction_count
+      - created_at
+    FeatureContribution:
+      type: object
+      additionalProperties: false
+      properties:
+        feature:
+          type: string
+          maxLength: 120
+        value:
+          type: number
+        unit:
+          type: string
+          maxLength: 40
+        contribution:
+          type: number
+      required:
+      - feature
+      - value
+      - unit
+      - contribution
+    Explanation:
+      type: object
+      additionalProperties: false
+      properties:
+        method:
+          type: string
+          enum:
+          - logistic_score_contribution
+          - perturbation_sensitivity
+        model_id:
+          type: string
+          format: uuid
+        method_version:
+          type: string
+          maxLength: 80
+        features:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeatureContribution'
+        limitations:
+          type: array
+          items:
+            type: string
+            maxLength: 500
+      required:
+      - method
+      - model_id
+      - method_version
+      - features
+      - limitations
+    Prediction:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        batch_id:
+          type: string
+          format: uuid
+        cycle_id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+        predicted_class:
+          type: integer
+          enum:
+          - 0
+          - 1
+          - 2
+        probabilities:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items:
+            type: number
+            minimum: 0
+            maximum: 1
+        scope_warning:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+        explanation:
+          anyOf:
+          - $ref: '#/components/schemas/Explanation'
+          - type: 'null'
+        acknowledged_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        acknowledgement_note:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+        accepted_label:
+          anyOf:
+          - type: integer
+            enum:
+            - 0
+            - 1
+            - 2
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - batch_id
+      - cycle_id
+      - model_id
+      - predicted_class
+      - probabilities
+      - scope_warning
+      - explanation
+      - acknowledged_at
+      - acknowledgement_note
+      - accepted_label
+      - created_at
+    Acknowledgement:
+      type: object
+      additionalProperties: false
+      properties:
+        note:
+          type: string
+          maxLength: 2000
+      required:
+      - note
+    LabelRequestInput:
+      type: object
+      additionalProperties: false
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 2000
+      required:
+      - question
+    LabelRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        prediction_id:
+          type: string
+          format: uuid
+        question:
+          type: string
+          maxLength: 2000
+        status:
+          type: string
+          enum:
+          - open
+          - submitted
+          - resolved
+          - cancelled
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - prediction_id
+      - question
+      - status
+      - created_at
+    AnnotationInput:
+      type: object
+      additionalProperties: false
+      properties:
+        target:
+          type: integer
+          enum:
+          - 0
+          - 1
+          - 2
+        source:
+          type: string
+          minLength: 1
+          maxLength: 500
+        notes:
+          type: string
+          maxLength: 2000
+      required:
+      - target
+      - source
+      - notes
+    Annotation:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        cycle_id:
+          type: string
+          format: uuid
+        label_request_id:
+          type: string
+          format: uuid
+        target:
+          type: integer
+          enum:
+          - 0
+          - 1
+          - 2
+        source:
+          type: string
+          minLength: 1
+          maxLength: 500
+        notes:
+          type: string
+          maxLength: 2000
+        status:
+          type: string
+          enum:
+          - submitted
+          - accepted
+          - rejected
+          - superseded
+        reviewed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+      required:
+      - id
+      - cycle_id
+      - label_request_id
+      - target
+      - source
+      - notes
+      - status
+      - reviewed_at
+    AnnotationReview:
+      type: object
+      additionalProperties: false
+      properties:
+        decision:
+          type: string
+          enum:
+          - accepted
+          - rejected
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+      required:
+      - decision
+      - reason
+    MonitoringRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        batch_id:
+          type: string
+          format: uuid
+        reference_model_id:
+          type: string
+          format: uuid
+      required:
+      - batch_id
+      - reference_model_id
+    DistributionMetric:
+      type: object
+      additionalProperties: false
+      properties:
+        feature:
+          type: string
+          maxLength: 120
+        batch_count:
+          type: integer
+          minimum: 0
+        reference_count:
+          type: integer
+          minimum: 0
+        ks_statistic:
+          anyOf:
+          - type: number
+          - type: 'null'
+        batch_missing_fraction:
+          type: number
+        reference_missing_fraction:
+          type: number
+        status:
+          type: string
+          enum:
+          - available
+          - insufficient_samples
+          - incompatible
+      required:
+      - feature
+      - batch_count
+      - reference_count
+      - ks_statistic
+      - batch_missing_fraction
+      - reference_missing_fraction
+      - status
+    MonitoringRun:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        batch_id:
+          type: string
+          format: uuid
+        reference_model_id:
+          type: string
+          format: uuid
+        job_id:
+          type: string
+          format: uuid
+        simulation:
+          type: boolean
+        distribution_metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/DistributionMetric'
+        accepted_label_count:
+          type: integer
+          minimum: 0
+        label_backed_metrics:
+          anyOf:
+          - $ref: '#/components/schemas/Metrics'
+          - type: 'null'
+        limitations:
+          type: array
+          items:
+            type: string
+            maxLength: 1000
+      required:
+      - id
+      - batch_id
+      - reference_model_id
+      - job_id
+      - simulation
+      - distribution_metrics
+      - accepted_label_count
+      - label_backed_metrics
+      - limitations
+    CancelRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+      required:
+      - reason
+    CancellationReceipt:
+      type: object
+      additionalProperties: false
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        cancel_requested:
+          type: boolean
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - cancelled
+          - succeeded
+          - failed
+          - dead_letter
+      required:
+      - job_id
+      - cancel_requested
+      - status
+    AssetPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Asset'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    ProfilePage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Profile'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    DatasetPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Dataset'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    CyclePage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cycle'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    SplitProtocolPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SplitProtocol'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    ExperimentPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Experiment'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    ModelPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Model'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    DeploymentPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Deployment'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    InferenceBatchPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InferenceBatch'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    PredictionPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Prediction'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    LabelRequestPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LabelRequest'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    MonitoringRunPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MonitoringRun'
+        next_cursor:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    Settings:
+      type: object
+      additionalProperties: false
+      properties:
+        max_upload_mb:
+          type: integer
+          minimum: 1
+          maximum: 500
+        max_expanded_mb:
+          type: integer
+          minimum: 1
+          maximum: 8192
+        retention_days:
+          type: integer
+          minimum: 1
+          maximum: 365
+        cpu_threads:
+          type: integer
+          minimum: 1
+          maximum: 4
+        max_job_seconds:
+          type: integer
+          minimum: 30
+          maximum: 3600
+      required:
+      - max_upload_mb
+      - max_expanded_mb
+      - retention_days
+      - cpu_threads
+      - max_job_seconds
+    SettingsPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        max_upload_mb:
+          type: integer
+          minimum: 1
+          maximum: 500
+        max_expanded_mb:
+          type: integer
+          minimum: 1
+          maximum: 8192
+        retention_days:
+          type: integer
+          minimum: 1
+          maximum: 365
+        cpu_threads:
+          type: integer
+          minimum: 1
+          maximum: 4
+        max_job_seconds:
+          type: integer
+          minimum: 30
+          maximum: 3600
+      required: []
+      minProperties: 1
+    JobPage:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Job'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+  responses:
+    ProblemResponse:
+      description: Structured error; expose no secret or local artifact path.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'

@@ -24,6 +24,7 @@ from scripts.runtime import (
     runtime_database,
     runtime_versions,
 )
+from backend.app.migrate import MIGRATION_SOURCES
 
 
 APPLICATION_MODULES = {
@@ -32,8 +33,7 @@ APPLICATION_MODULES = {
     "serve": "backend.app.serve",
     "worker": "backend.app.worker",
 }
-CONTRACTS = ("shared/COMMON_API.yaml", "API.yaml", "shared/core.sql", "schema.sql", "ML_EVALUATION.md")
-FOUNDATION_EXCLUSIONS = ["schema and tenant integration", "API and worker", "browser workflow", "model evaluation"]
+CONTRACTS = ("shared/COMMON_API.yaml", "API.yaml", *MIGRATION_SOURCES, "ML_EVALUATION.md")
 
 
 def doctor() -> dict:
@@ -83,18 +83,19 @@ def test() -> int:
 
 
 def verify() -> int:
-    print("Running S00 foundation verification.", flush=True)
+    print("Running native foundation and tenant security verification.", flush=True)
     runtime_report = doctor()
     stages = (
         ("python -m scripts.project doctor", 0),
         ("python -m scripts.project test", test()),
         ("npm run build", npm("build")),
         ("python -m scripts.project smoke", run([sys.executable, "-m", "scripts.project", "smoke"])),
+        ("python -m scripts.project db-test", run([sys.executable, "-m", "scripts.project", "db-test"])),
     )
     commit = capture([executable("git"), "rev-parse", "HEAD"], "Could not identify the Git checkpoint.")
     timestamp = datetime.now(timezone.utc)
     manifest = {
-        "scope": "S00 native command and runtime foundation",
+        "scope": "S00 native runtime and S01 migrations and tenant authorization",
         "recorded_at": timestamp.isoformat(),
         "base_commit": commit,
         "platform": {"os": platform.system(), "architecture": platform.machine(), "logical_cpus": os.cpu_count()},
@@ -102,12 +103,12 @@ def verify() -> int:
         "contract_sha256": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in CONTRACTS},
         "checks": [{"command": command, "exit_code": code} for command, code in stages],
         "artifacts": ["dist/health.mjs"] if stages[2][1] == 0 else [],
-        "deferred": FOUNDATION_EXCLUSIONS,
+        "deferred": ["HTTP API and worker", "browser workflow", "model evaluation"],
     }
-    target = ROOT / "logs" / f"verify-s00-{timestamp:%Y%m%dT%H%M%S.%fZ}.json"
+    target = ROOT / "logs" / f"verify-s01-{timestamp:%Y%m%dT%H%M%S.%fZ}.json"
     target.parent.mkdir(exist_ok=True)
     target.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"Foundation verification record written to {target.relative_to(ROOT)}.")
+    print(f"Verification record written to {target.relative_to(ROOT)}.")
     return next((code for _, code in stages if code != 0), 0)
 
 
@@ -120,7 +121,7 @@ def launch_application(command: str) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("doctor", "test", "smoke", "verify", *APPLICATION_MODULES))
+    parser.add_argument("command", choices=("doctor", "test", "smoke", "verify", "db-test", *APPLICATION_MODULES))
     command = parser.parse_args().command
     try:
         if command == "doctor":
@@ -131,6 +132,9 @@ def main() -> int:
             return test()
         elif command == "verify":
             return verify()
+        elif command == "db-test":
+            from backend.tests.database_integration import main as verify_database
+            verify_database()
         else:
             return launch_application(command)
     except PrerequisiteError as error:

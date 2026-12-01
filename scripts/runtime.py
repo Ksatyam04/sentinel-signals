@@ -122,15 +122,19 @@ def ensure_ignored_config() -> None:
             ".env.local must be ignored and untracked in this Git checkout.")
 
 
-def inspect_database(login: DatabaseLogin, key: str) -> dict:
-    # Use explicit libpq settings. Inherited PG* overrides could change the target,
-    # load service definitions, or alter the read-only check.
+def database_environment(login: DatabaseLogin, options: str) -> dict[str, str]:
+    # Inherited PG* overrides could redirect the connection or change its behavior.
     env = {name: value for name, value in os.environ.items() if not name.upper().startswith("PG")}
     env.update(
         PGHOST=LOOPBACK, PGPORT=str(DATABASE_PORT), PGDATABASE=DATABASE,
         PGUSER=login.username, PGPASSWORD=login.password, PGCONNECT_TIMEOUT="5",
-        PGCLIENTENCODING="UTF8", PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000",
+        PGCLIENTENCODING="UTF8", PGOPTIONS=options,
     )
+    return env
+
+
+def inspect_database(login: DatabaseLogin, key: str) -> dict:
+    env = database_environment(login, "-c default_transaction_read_only=on -c statement_timeout=5000")
     query = """
         SELECT json_build_object(
             'database', current_database(), 'host', host(inet_server_addr()),

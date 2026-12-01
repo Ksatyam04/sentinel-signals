@@ -1,0 +1,141 @@
+"""Apply the Sentinel PostgreSQL baseline and its first versioned migration."""
+
+from hashlib import sha256
+import re
+import sys
+
+from backend.app.database import configured_logins, literal, sql
+from scripts.runtime import ROOT, DatabaseLogin, PrerequisiteError
+
+
+SHARED = "shared/core.sql"
+DOMAIN = "schema.sql"
+AUTHORIZATION = "migrations/0002_tenant_authorization.sql"
+MIGRATION_SOURCES = (SHARED, DOMAIN, AUTHORIZATION)
+
+
+def migration_source(name: str) -> str:
+    # Hash the repository text consistently across Git checkout line endings.
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+def migration_sha256(name: str) -> str:
+    return sha256(migration_source(name).encode("utf-8")).hexdigest()
+
+
+def baseline_body(name: str) -> str:
+    # Preserve the shared files and let the runner own the encompassing transaction.
+    source = migration_source(name)
+    match = re.fullmatch(r"(.*?)^BEGIN;[ \t]*\n(.*?)^COMMIT;[ \t]*\n?", source, re.S | re.M)
+    if not match:
+        raise PrerequisiteError(f"Unexpected transaction wrapper in {name}.")
+    return match[1] + match[2]
+
+
+def schema_path(schema: str) -> str:
+    if schema != "public" and not re.fullmatch(r"sentinel_s01_[0-9a-f]{32}", schema):
+        raise PrerequisiteError("Invalid Sentinel migration schema.")
+    return f'SET LOCAL search_path TO "{schema}", pg_temp;'
+
+
+def migrate(migration: DatabaseLogin, runtime: DatabaseLogin, schema: str = "public") -> str:
+    shared_hash = migration_sha256(SHARED)
+    domain_hash = migration_sha256(DOMAIN)
+    auth_hash = migration_sha256(AUTHORIZATION)
+    return sql(migration, rf"""
+        BEGIN;
+        {schema_path(schema)}
+        DO $$
+        BEGIN
+            IF current_database() <> 'sentinel_dev' OR current_schema() <> {literal(schema)}
+                OR current_setting('server_version_num')::int NOT BETWEEN 170000 AND 179999 THEN
+                RAISE EXCEPTION 'Unexpected migration target' USING ERRCODE = '3F000';
+            END IF;
+            PERFORM pg_advisory_xact_lock(hashtextextended('sentinel-migrations:' || current_schema(), 0));
+            PERFORM set_config('sentinel.migration_runtime', {literal(runtime.username)}, true);
+            IF NOT EXISTS (
+                SELECT FROM pg_roles AS r
+                WHERE r.rolname = current_setting('sentinel.migration_runtime')
+                    AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
+                                             OR r.rolreplication OR r.rolcreatedb)
+                    AND NOT pg_has_role(r.oid, (SELECT oid FROM pg_roles WHERE rolname = current_user), 'MEMBER')
+                    AND has_schema_privilege(r.oid, current_schema(), 'USAGE')
+                    AND NOT has_schema_privilege(r.oid, current_schema(), 'CREATE')
+            ) THEN
+                RAISE EXCEPTION 'Runtime login lacks isolation from migration owner' USING ERRCODE = '42501';
+            END IF;
+        END $$;
+        CREATE TABLE IF NOT EXISTS sentinel_schema_migrations (
+            version text PRIMARY KEY,
+            sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{{64}}$'),
+            applied_at timestamptz NOT NULL DEFAULT now()
+        );
+        REVOKE ALL ON sentinel_schema_migrations FROM PUBLIC;
+
+        SELECT EXISTS (SELECT FROM sentinel_schema_migrations WHERE version = '0002') AS installed,
+               to_regclass('portfolio_schema_migrations') IS NOT NULL AS has_baseline
+        \gset
+        \if :installed
+            DO $$
+            BEGIN
+                IF (SELECT count(*) FROM sentinel_schema_migrations) <> 3 OR
+                    (SELECT sha256 FROM sentinel_schema_migrations WHERE version = '0001-shared')
+                        IS DISTINCT FROM '{shared_hash}' OR
+                    (SELECT sha256 FROM sentinel_schema_migrations WHERE version = '0001-domain')
+                        IS DISTINCT FROM '{domain_hash}' OR
+                    (SELECT sha256 FROM sentinel_schema_migrations WHERE version = '0002')
+                        IS DISTINCT FROM '{auth_hash}' THEN
+                    RAISE EXCEPTION 'Sentinel migration checksum or history mismatch' USING ERRCODE = 'P0001';
+                END IF;
+            END $$;
+            SELECT 'current';
+        \else
+            \if :has_baseline
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT FROM portfolio_schema_migrations
+                        WHERE revision = 'shared-domain-v1' AND shared_sha256 = '{shared_hash}'
+                          AND domain_sha256 = '{domain_hash}'
+                    ) THEN
+                        RAISE EXCEPTION 'Existing baseline does not match the repository' USING ERRCODE = 'P0001';
+                    END IF;
+                END $$;
+                \set result 'adopted'
+            \else
+                {baseline_body(SHARED)}
+                {baseline_body(DOMAIN)}
+                \set result 'created'
+            \endif
+            {migration_source(AUTHORIZATION)}
+            INSERT INTO sentinel_schema_migrations(version, sha256) VALUES
+                ('0001-shared', '{shared_hash}'), ('0001-domain', '{domain_hash}'), ('0002', '{auth_hash}');
+            SELECT :'result';
+        \endif
+        COMMIT;
+    """, "Sentinel schema migration")
+
+
+def main() -> int:
+    try:
+        if sys.argv[1:]:
+            raise PrerequisiteError("Run migrate without arguments to use the configured local database.")
+        result = migrate(*configured_logins())
+        message = {
+            "adopted": "Verified baseline hashes in sentinel_dev and applied migration 0002.",
+            "created": "Applied shared/core.sql, schema.sql and migration 0002 to sentinel_dev.",
+            "current": "Sentinel schema is current through migration 0002. Recorded hashes match.",
+        }
+        if result not in message:
+            raise PrerequisiteError("Could not determine the Sentinel migration result.")
+        print(message[result])
+        return 0
+    except (OSError, UnicodeError):
+        print("Could not read a Sentinel migration source file.", file=sys.stderr)
+    except PrerequisiteError as error:
+        print(error, file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

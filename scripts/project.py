@@ -1,0 +1,148 @@
+"""Run the native Sentinel Signals project commands."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+
+from scripts.runtime import (
+    DATABASE,
+    DATABASE_PORT,
+    LOOPBACK,
+    ROOT,
+    PrerequisiteError,
+    capture,
+    database_login,
+    ensure_ignored_config,
+    executable,
+    inspect_database,
+    read_local_config,
+    runtime_database,
+    runtime_versions,
+)
+
+
+APPLICATION_MODULES = {
+    "migrate": "backend.app.migrate",
+    "seed": "backend.app.seed",
+    "serve": "backend.app.serve",
+    "worker": "backend.app.worker",
+}
+CONTRACTS = ("shared/COMMON_API.yaml", "API.yaml", "shared/core.sql", "schema.sql", "ML_EVALUATION.md")
+FOUNDATION_EXCLUSIONS = ["schema and tenant integration", "API and worker", "browser workflow", "model evaluation"]
+
+
+def doctor() -> dict:
+    ensure_ignored_config()
+    config = read_local_config(ROOT / ".env.local")
+    versions = runtime_versions()
+    runtime = runtime_database(config)
+    key = "MIGRATION_DATABASE_URL"
+    migration = inspect_database(database_login(config, key), key)
+    if runtime["role"] == migration["role"]:
+        raise PrerequisiteError("Configure separate database logins for runtime and migrations.")
+
+    version = runtime["version"]
+    versions["postgresql_server"] = f"{version // 10000}.{version % 10000}"
+    report = {
+        "versions": versions,
+        "configuration": ".env.local exists, is ignored and untracked",
+        "database": f"{LOOPBACK}:{DATABASE_PORT}/{DATABASE}",
+        "database_probe": "read-only connections verified using separate runtime and migration logins",
+    }
+    print(json.dumps(report, indent=2), flush=True)
+    return report
+
+
+def smoke() -> None:
+    config = read_local_config(ROOT / ".env.local")
+    runtime_database(config)
+    print(f"S00 smoke passed a read-only runtime query on {LOOPBACK}:{DATABASE_PORT}/{DATABASE}.", flush=True)
+
+
+def run(command: list[str]) -> int:
+    try:
+        return subprocess.run(command, cwd=ROOT, check=False).returncode
+    except OSError:
+        raise PrerequisiteError("A required subprocess could not start.") from None
+
+
+def npm(action: str) -> int:
+    npm_path = executable("npm.cmd" if os.name == "nt" else "npm")
+    args = ["test"] if action == "test" else ["run", action]
+    return run([npm_path, *args])
+
+
+def test() -> int:
+    code = run([sys.executable, "-m", "unittest", "discover", "-s", "backend/tests", "-v"])
+    return code or npm("test")
+
+
+def verify() -> int:
+    print("Running S00 foundation verification.", flush=True)
+    runtime_report = doctor()
+    stages = (
+        ("python -m scripts.project doctor", 0),
+        ("python -m scripts.project test", test()),
+        ("npm run build", npm("build")),
+        ("python -m scripts.project smoke", run([sys.executable, "-m", "scripts.project", "smoke"])),
+    )
+    commit = capture([executable("git"), "rev-parse", "HEAD"], "Could not identify the Git checkpoint.")
+    timestamp = datetime.now(timezone.utc)
+    manifest = {
+        "scope": "S00 native command and runtime foundation",
+        "recorded_at": timestamp.isoformat(),
+        "base_commit": commit,
+        "platform": {"os": platform.system(), "architecture": platform.machine(), "logical_cpus": os.cpu_count()},
+        "runtime": runtime_report,
+        "contract_sha256": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in CONTRACTS},
+        "checks": [{"command": command, "exit_code": code} for command, code in stages],
+        "artifacts": ["dist/health.mjs"] if stages[2][1] == 0 else [],
+        "deferred": FOUNDATION_EXCLUSIONS,
+    }
+    target = ROOT / "logs" / f"verify-s00-{timestamp:%Y%m%dT%H%M%S.%fZ}.json"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"Foundation verification record written to {target.relative_to(ROOT)}.")
+    return next((code for _, code in stages if code != 0), 0)
+
+
+def launch_application(command: str) -> int:
+    module = APPLICATION_MODULES[command]
+    if not ROOT.joinpath(*module.split(".")).with_suffix(".py").is_file():
+        raise PrerequisiteError(f"{command} requires {module}, which has not been implemented yet.")
+    return run([sys.executable, "-m", module])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("doctor", "test", "smoke", "verify", *APPLICATION_MODULES))
+    command = parser.parse_args().command
+    try:
+        if command == "doctor":
+            doctor()
+        elif command == "smoke":
+            smoke()
+        elif command == "test":
+            return test()
+        elif command == "verify":
+            return verify()
+        else:
+            return launch_application(command)
+    except PrerequisiteError as error:
+        print(error, file=sys.stderr)
+        return 1
+    except OSError:
+        print("Could not read a required project file or write the local verification record.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

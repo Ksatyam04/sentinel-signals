@@ -1,0 +1,12 @@
+{
+  "name": "sentinel-signals",
+  "version": "0.0.0",
+  "private": true,
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "test": "node --test frontend/tests/health.test.mjs",
+    "build": "node --check frontend/src/health.mjs && node frontend/build.mjs"
+  }
+}

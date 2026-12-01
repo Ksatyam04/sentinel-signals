@@ -22,6 +22,12 @@ The schema owner exposes `sentinel_authorize(session_digest, requested_tenant, o
 
 Route code selects the capability and calls the gateway with bound parameters before reading a resource or checking for an idempotent replay. Sentinel mutations use `submit`, `review`, `evaluate`, `promote`, `rollback` or `configure` as applicable. The gateway also supports a generic `edit` capability with CSRF for trusted callers. The caller keeps authorization and the resource query in the same transaction and derives resource actor IDs from the returned identity. Browser Origin, cookie handling, token issuance, payload matching for idempotency, per-user recipient filters and workflow transitions belong to the HTTP service. Worker code will enter separate trusted tenant contexts. PostgreSQL custom settings are writable by the runtime login, so that login is reserved for server-owned, parameterized SQL.
 
+## Offline archive validation
+
+`backend.app.archives.parse_archive` opens an immutable local file, checks ZIP metadata against quotas and streams text members directly. Exchange validation tracks sample coverage in a compact bitmap per cycle and channel. The matrix parser processes one sensor member at a time and associates source metadata with its documented row identity. The function returns validated cycle metadata only after a complete scan. An invalid archive raises structured findings, including a cycle key and channel when known. Filesystem failures propagate to the caller for technical retry.
+
+`backend.app.compatibility` owns the native profile and checks the supplied model's channel requirements and extractor version. The parser exposes source declarations and source labels for the authorized ingestion layer to use. Verified reference status requires the trusted importer, and accepted operational labels require human review. The next integration milestone connects the parser to a leased validation job and persists its results through the tenant gateway. [Input formats and verification](archive-validation.md)
+
 ## Product design
 
 ```mermaid

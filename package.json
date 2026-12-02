@@ -6,7 +6,7 @@
     "node": "24.x"
   },
   "scripts": {
-    "test": "node --test frontend/tests/health.test.mjs",
-    "build": "node --check frontend/src/health.mjs && node frontend/build.mjs"
+    "test": "npm --prefix frontend test",
+    "build": "npm --prefix frontend run build"
   }
 }

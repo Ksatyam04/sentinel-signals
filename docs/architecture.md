@@ -4,7 +4,7 @@
 
 `python -m scripts.project` is the native project entry point. `doctor` validates `.env.local` and the runtime tool versions, then probes the existing PostgreSQL service using the configured runtime and migration logins. `smoke` uses the ordinary runtime login for a read-only query. The probe checks the server address, database, major version and read-only mode. It invokes `psql` with explicit connection settings and time limits. Credentials stay in the child process environment and the commands report sanitized failures.
 
-The S00 frontend artifact is a reusable same-origin HTTP module for the health routes in [the shared API contract](../shared/COMMON_API.yaml). The build validates the module's JavaScript syntax and copies it to `dist/health.mjs`. API endpoints and a React application are later milestones.
+The S00 same-origin client builds to `dist/health.mjs` as a static module. Vite proxies the `/health/` endpoint namespace to the API. S03 adds a strict TypeScript React shell with nine routes, shared record and async states, job progress, and a lazy-loaded signal workbench. The signal view model takes the cycle duration from its schema profile and the sample times and values from the series. The product entry supplies a disconnected workspace. Original synthetic data enters through a separate, development-only test entry. [Frontend architecture and verification](frontend-shell.md) · [Shared API contract](../shared/COMMON_API.yaml)
 
 ## PostgreSQL migrations
 

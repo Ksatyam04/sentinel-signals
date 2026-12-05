@@ -40,6 +40,8 @@ The local generator invents all signal values and labels. Its default exchange f
 
 These fixtures demonstrate parser and compatibility behavior. Source labels remain separate from human-accepted operational labels and are excluded from predictors. The fixture run supplies no model performance evidence or holdout evaluation. UCI credits the source dataset to Nikolai Helwig, Eliseo Pignanelli and Andreas Schütze under CC BY 4.0. The fixture generator uses the published schema and contains original, invented data. [UCI dataset citation and license](https://doi.org/10.24432/C5CW21)
 
+The S05 split fixture generates 15 matrix cycles with five distinct signal groups per pump-leakage class. Its 60-second channel samples exercise native feature extraction and split isolation. The cycle order is generated for the test and carries no recording-time information. [Feature and split verification](features-and-splits.md#verification)
+
 ## Local verification
 
 On 2026-12-01, `python -m unittest discover -s backend/tests -v` exited 0 with 25 tests, including 15 archive and compatibility tests. The valid exchange case cleared environment variables and disabled sockets and subprocess creation during the parse. Invalid fixtures returned findings for wrong rate, unit, duration, sample count and channels, as well as traversal and compressed, expanded, ratio, row and cycle limits. The matrix tests verified row alignment and separate label metadata.

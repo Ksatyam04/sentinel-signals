@@ -4,58 +4,71 @@ Local industrial sensor analysis with reproducible model evaluation and serving.
 
 ## Native Windows setup
 
-The AI-assisted reference implementation includes the native command foundation, PostgreSQL migrations, a tenant authorization gateway, offline hydraulic archive validation and a React workbench shell. [Implementation status](STATUS.md)
+The AI-assisted reference implementation includes sign-in, asset registration, local archive uploads, and PostgreSQL-backed validation jobs and findings. [Validation workbench](docs/validation-workbench.md)
 
-Use Python 3.12, Node.js 24 LTS with npm, Git, and the PostgreSQL 17 `psql` executable on `PATH`. The Python checks use the standard library. Install the frontend packages with `npm.cmd --prefix frontend ci`. The browser component tests use an installed Google Chrome, or a Chromium executable selected through `SENTINEL_TEST_BROWSER`. The database checks use the existing native service at `127.0.0.1:5433/sentinel_dev`. The application contract reserves loopback ports 8103 for the API and 5103 for the frontend.
+Use Python 3.12, Node.js 24 LTS with npm, Git, and the configured PostgreSQL 17 `psql` executable on `PATH`. The browser checks use installed Google Chrome or the Chromium executable specified in `SENTINEL_TEST_BROWSER`. The database checks use the existing native service at `127.0.0.1:5433/sentinel_dev`.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+npm.cmd --prefix frontend ci
+```
 
 Use the existing `.env.local`. For a fresh checkout, copy `.env.example` to `.env.local` and supply the existing, separate runtime and migration logins as `DATABASE_URL` and `MIGRATION_DATABASE_URL`. Use one unquoted `KEY=value` per line, with URL-encoded credentials and no URL options. Keep both logins private. Git ignores `.env.local`, `dist/`, and `logs/`.
 
 ```powershell
 python -m scripts.project doctor
 python -m scripts.project migrate
-python -m scripts.project db-test
-python -m scripts.project verify
+python -m scripts.project seed
+npm.cmd run build
 ```
 
 The migration login needs to own the application objects and have permission to create the disposable verification schema in `sentinel_dev`. The runtime login needs schema usage and must be separate from the object owner, with no schema creation rights, superuser privileges, or RLS bypass.
 
+The seed command creates a local demonstration workspace, an approved profile, and the owner login `owner@sentinel.example.com`. Set the password in the interactive prompt or supply a private `SENTINEL_DEMO_PASSWORD` environment variable. Running seed again preserves the account associated with that address.
+
+From separate terminals in the repository root, run `python -m scripts.project serve` and `python -m scripts.project worker`. Open the [built workbench](http://127.0.0.1:8103/). For frontend development, run `npm.cmd --prefix frontend run dev` and open the [Vite workbench](http://127.0.0.1:5103/). The frontend proxies its API requests to port 8103.
+
 ```powershell
 python -m scripts.project test
 python -m scripts.project smoke
+python -m scripts.project verify
 ```
 
 | Command | Behavior |
 | --- | --- |
 | `doctor` | Checks tool versions, Git ignore status, and read-only connections with both configured PostgreSQL logins. |
-| `test` | Runs the Python command and archive-validation tests, the Node health-client tests and the database-independent Chromium component tests. |
+| `test` | Runs the Python command, archive-validation, feature and split tests, the Node health-client tests and the database-independent Chromium component tests. |
 | `smoke` | Sends a read-only query to the configured database using the ordinary runtime login. |
-| `migrate` | Applies shared core, the domain schema and migration 0002 in order on an empty schema. On the provisioned development baseline, verifies both baseline hashes before applying 0002. A rerun checks the migration ledger. |
+| `migrate` | Applies shared core, domain DDL, and migrations 0002 and 0003 in order. On the provisioned development baseline, verifies both baseline hashes before adopting the schema. Reruns verify the migration ledger. |
 | `db-test` | Applies and reruns migrations in a disposable schema in `sentinel_dev`, checks two synthetic tenants and three roles through the runtime login, then checks the installed privileges in `public` read-only. |
-| `verify` | Runs the native checks, frontend build and live database verification. Records exit codes, source hashes and artifact paths in the ignored `logs/verify-s01-*.json`. |
-| `seed`, `serve`, `worker` | Require their respective backend modules and currently exit 1. |
+| `validation-test` | Uses the built frontend, Chromium, native PostgreSQL, a disposable schema and a real worker. Requires port 8103 to be free. |
+| `verify` | Runs the native checks, frontend build, database authorization suite and validation workbench integration. It records exit codes and source hashes in ignored `logs/verify-s04-*.json` files. |
 
-## Frontend workbench
+## Validate a local archive
+
+Sign in, register an asset under **Assets**, then upload a ZIP from **Datasets**. Owners and editors can submit archives. Viewers can inspect results. For an original synthetic example, generate an upload from the project root.
 
 ```powershell
-npm.cmd --prefix frontend ci
-npm.cmd test
-npm.cmd run build
-npm.cmd --prefix frontend run dev
+New-Item -ItemType Directory -Force data/uploads
+python -c "from pathlib import Path; from data.fixtures.synthetic_archives import exchange_members, write_synthetic_zip; write_synthetic_zip(Path('data/uploads/synthetic-example.zip'), exchange_members())"
 ```
 
-Open [the workbench shell](http://127.0.0.1:5103/) for the nine workspace routes, keyboard navigation and the disconnected workspace state. Open [the test-only fixtures](http://127.0.0.1:5103/tests/fixtures/index.html#/assets) on the development server to exercise read states, table filters and pagination, job progress, and cycle plots on the profile’s time axis. Every fixture route carries a **Test-only fixtures** banner and uses original synthetic inputs.
-
-The build writes the standalone shell to `dist/index.html` and packages the same-origin client at `dist/health.mjs`. The frontend checks run independently of PostgreSQL and verify that the production output excludes the fixture screens. Fixture verification covers component behavior. Server-backed workflows and scientific evaluation have separate release criteria. [Frontend architecture and verification](docs/frontend-shell.md) · [Acceptance criteria](ACCEPTANCE.md)
+Declare the asset **Synthetic** and choose **Exchange ZIP** for the generated fixture. The dataset page shows the original SHA-256 and the worker's validation stage and findings. Expand **Validated native channels** on a compatible dataset to see each channel's unit, rate and samples per cycle. Refresh or reopen the dataset link to recover the committed result. The browser polls the API if its event stream disconnects. A rejected archive stays in local quarantine with its findings. The **Jobs** page offers cancellation for queued or running validation. [Validation architecture and verification](docs/validation-workbench.md)
 
 ## Offline archive validation
 
 Run `python -m unittest backend.tests.test_archives -v` from the repository root with Python 3.12. The tests generate labeled synthetic exchange and matrix ZIPs and verify the parser and compatibility rules without a PostgreSQL connection or local configuration.
 
-The parser reads a staged local ZIP and returns the validated native channel schema and cycle metadata, or structured rejection findings. Both formats use 60-second cycles with the five required starting channels. Model compatibility also checks the exact feature extractor version and reports the physical-domain warning separately. Browser upload, persisted validation jobs and verified UCI import are later milestones. [Archive format, fixtures and verification](docs/archive-validation.md)
+The parser reads a staged local ZIP and returns the validated native channel schema and cycle metadata, or structured rejection findings. Both formats use 60-second cycles with the five required starting channels. Model compatibility also checks the exact feature extractor version and reports the physical-domain warning separately. Verified UCI import and model workflows are later milestones. [Archive format, fixtures and verification](docs/archive-validation.md)
+
+## Extract native-cycle features and audit a split
+
+The offline Python pipeline reads an exchange or matrix ZIP through the native channel validator used by the worker. It produces versioned predictors with native units and rates and returns the source labels separately, bound to the same ZIP digest. The manifest keeps aliases of the same native cycle together and requires every window to inherit its parent cycle's development fold or final holdout. Reloading the saved manifest reproduces its assignments, predictor schema, class support and limitations from the original inputs. Reproduce the synthetic checks with `python -m unittest backend.tests.test_features_splits -v`. [Feature definitions, split protocol and Python usage](docs/features-and-splits.md)
 
 ## Project documentation
 
 - [Architecture](docs/architecture.md)
 - [Product specification](SPEC.md)
 - [Acceptance criteria](ACCEPTANCE.md)
-- [Latest test results](docs/test-results.md)
+- [S04 validation and test results](docs/validation-workbench.md#verification)

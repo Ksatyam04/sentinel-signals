@@ -14,6 +14,8 @@ Start with mean, standard deviation, RMS, range, quantiles, slope and a few phys
 
 Record split assignments, seed, source hash, feature version and class support. Contiguous cycle-index splits may be reported as sensitivity analyses, not verified temporal tests. Use metadata-derived grouping only when the metadata genuinely supports it. Do not fix missing-class folds by secretly moving final-test examples into development.
 
+S05 implements the offline `hydraulic-features-v1` extractor and a versioned split manifest. Split construction and auditing require the predictor batch and label metadata to share a ZIP digest and archive format. The audit checks the ordered native predictor allowlist, canonical groups, full cycle coverage, class support and any supplied window assignments. Loading canonical manifest bytes reproduces the recorded split, including limitations such as missing class support in the cycle-index sensitivity split. Each canonical group uses exact float64 samples from the five mandatory native channels so a changed row alias, label, ZIP, split seed or feature profile preserves its identity. [Feature formulas and split manifest](docs/features-and-splits.md)
+
 Leakage reference: https://scikit-learn.org/stable/common_pitfalls.html
 
 ## Release evaluation and consumed holdouts

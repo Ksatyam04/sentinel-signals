@@ -34,8 +34,9 @@ export function JobProgress({ job, worker }: { job: Job; worker: WorkerAvailabil
             ? `${job.completed_items} processed. Total unknown.`
             : `${job.completed_items} of ${job.total_items} processed.`}
         </p>
-        {job.cancel_requested && <p className="text-warning">Cancellation requested. Waiting for a worker checkpoint.</p>}
       </>}
+      {(job.status === 'queued' || job.status === 'running') && job.cancel_requested &&
+        <p className="text-warning">Cancellation requested. Waiting for a worker checkpoint.</p>}
       {job.status === 'failed' && <p className="text-danger">
         Job failed.{job.error_code && <> <code>{job.error_code}</code></>}
       </p>}

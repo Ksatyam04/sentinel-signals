@@ -1,5 +1,7 @@
 # S03 frontend shell
 
+The signed-in product now uses the S04 API for workspace records. This page preserves the S03 shell and fixture verification. [Live validation workbench](validation-workbench.md)
+
 The normal React Router entry point displays the disconnected workspace and all nine navigation destinations from the interface specification. The keyboard skip link and route changes focus the page heading. At narrower widths, the desktop sidebar becomes an expandable menu and table rows become labeled cards. Selecting a destination closes the mobile menu and focuses the heading, including when the destination is already open. [Interface specification](../UI_SPEC.md)
 
 ## Workflow components

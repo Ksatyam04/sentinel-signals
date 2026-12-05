@@ -44,7 +44,7 @@ interface WorkbenchSource {
 }
 
 type WorkbenchProps =
-  | { mode: 'standalone' }
+  | { mode: 'standalone'; signIn?: ReactNode }
   | {
     mode: 'fixture';
     source: WorkbenchSource;
@@ -53,6 +53,17 @@ type WorkbenchProps =
     fixtureControls: ReactNode;
     connection: Connection;
     worker: WorkerAvailability;
+  }
+  | {
+    mode: 'live';
+    source: WorkbenchSource;
+    role: Role;
+    workspaceControl: ReactNode;
+    connection: Connection;
+    assetForm: ReactNode;
+    uploadForm: ReactNode;
+    datasetDetail: ReactNode;
+    cancelForm: ReactNode;
   };
 
 function Brand() {
@@ -117,17 +128,18 @@ function AssetDetail({ assets }: { assets: readonly AssetRow[] }) {
   </>;
 }
 
-function DatasetList({ datasets }: { datasets: readonly DatasetRow[] }) {
+function DatasetList({ datasets, live }: { datasets: readonly DatasetRow[]; live: boolean }) {
   const { search } = useLocation();
   return <RecordTable title="Dataset records" records={datasets} searchText={row => row.name}
     status={{ options: datasetLabels, value: row => row.status }}
     columns={[
-      { heading: 'Dataset', cell: row => <strong>{row.name}</strong> },
+      { heading: 'Dataset', cell: row => live ? <Link to={{ pathname: `/datasets/${row.id}`, search }}>{row.name}</Link>
+        : <strong>{row.name}</strong> },
       { heading: 'Provenance', cell: row => provenanceLabels[row.provenance] },
       { heading: 'Status', cell: row => <span className="badge neutral">{datasetLabels[row.status]}</span> },
-      { heading: 'Cycle', cell: row => row.cycleId
+      ...(!live ? [{ heading: 'Cycle', cell: (row: DatasetRow) => row.cycleId
         ? <Link to={{ pathname: `/datasets/cycles/${row.cycleId}`, search }} aria-label={`Inspect ${row.name} cycle`}>Inspect cycle</Link>
-        : 'Unavailable' },
+        : 'Unavailable' }] : []),
     ]}
   />;
 }
@@ -171,13 +183,13 @@ function JobDetail({ jobs, worker }: { jobs: readonly Job[]; worker: WorkerAvail
   </>;
 }
 
-function Overview({ assets }: { assets: ReadState<readonly AssetRow[]> }) {
+function Overview({ assets, fixture }: { assets: ReadState<readonly AssetRow[]>; fixture: boolean }) {
   return <ReadPanel state={assets}>{rows =>
     <section className="panel overview-panel" aria-labelledby="attention-heading">
       <div className="records-header"><h2 id="attention-heading">Workspace activity</h2></div>
-      <Link to="/assets"><Boxes aria-hidden="true" /> <span>Asset records<small>{rows.length} synthetic records</small></span><ArrowRight size={18} aria-hidden="true" /></Link>
-      <Link to="/datasets"><Archive aria-hidden="true" /> <span>Dataset validation<small>Inspect fixture datasets and cycle signals</small></span><ArrowRight size={18} aria-hidden="true" /></Link>
-      <Link to="/jobs"><ListTodo aria-hidden="true" /> <span>Job queue<small>Inspect fixture stages and outcomes</small></span><ArrowRight size={18} aria-hidden="true" /></Link>
+      <Link to="/assets"><Boxes aria-hidden="true" /> <span>Asset records<small>{rows.length} {fixture ? 'synthetic records' : 'registered assets'}</small></span><ArrowRight size={18} aria-hidden="true" /></Link>
+      <Link to="/datasets"><Archive aria-hidden="true" /> <span>Dataset validation<small>{fixture ? 'Inspect fixture datasets and cycle signals' : 'Upload an archive or inspect its validation report'}</small></span><ArrowRight size={18} aria-hidden="true" /></Link>
+      <Link to="/jobs"><ListTodo aria-hidden="true" /> <span>Job queue<small>{fixture ? 'Inspect fixture stages and outcomes' : 'Track background validation'}</small></span><ArrowRight size={18} aria-hidden="true" /></Link>
     </section>
   }</ReadPanel>;
 }
@@ -188,14 +200,18 @@ export function Workbench(props: WorkbenchProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   const menu = useRef<HTMLDetailsElement>(null);
   const fixture = props.mode === 'fixture' ? props : undefined;
-  const source = fixture?.source;
+  const live = props.mode === 'live' ? props : undefined;
+  const connected = live ?? fixture;
+  const source = connected?.source;
   const assetDetail = useMatch('/assets/:assetId');
   const jobDetail = useMatch('/jobs/:jobId');
   const cycleDetail = useMatch('/datasets/cycles/:cycleId');
+  const datasetDetail = useMatch('/datasets/:datasetId');
   const sectionPath = location.pathname.replace(/(.+)\/$/, '$1').toLowerCase();
   const page = assetDetail ? { title: 'Asset details', description: 'Inspect the recorded asset and its sensor profile.' }
     : jobDetail ? { title: 'Job details', description: 'Inspect status and stages reported for this job.' }
     : cycleDetail ? { title: 'Cycle workbench', description: 'Inspect channel samples at their recorded rates and units.' }
+    : datasetDetail ? { title: 'Dataset details', description: 'Inspect the stored archive and its validation findings.' }
     : nav.find(item => item.path === sectionPath)
       ?? { title: 'Page unavailable', description: 'Choose a workspace section from the navigation.' };
 
@@ -208,7 +224,7 @@ export function Workbench(props: WorkbenchProps) {
     window.scrollTo(0, 0);
   }, [location.pathname, page.title]);
 
-  const placeholder = (message: string) => <ReadPanel state={fixture
+  const placeholder = (message: string) => <ReadPanel state={connected
     ? { kind: 'empty', message }
     : disconnected}>{() => null}</ReadPanel>;
 
@@ -238,12 +254,12 @@ export function Workbench(props: WorkbenchProps) {
           </div>
           <div className="workspace-context">
             <div className="identity">
-              {fixture?.workspaceControl ?? <span><Boxes size={17} aria-hidden="true" /> No workspace</span>}
-              <span className="badge neutral">{fixture ? roleLabels[fixture.role] : 'Signed out'}</span>
+              {connected?.workspaceControl ?? <span><Boxes size={17} aria-hidden="true" /> No workspace</span>}
+              <span className="badge neutral">{connected ? roleLabels[connected.role] : 'Signed out'}</span>
             </div>
             <div className="connection" aria-label="Service status">
-              <span><Cable size={16} aria-hidden="true" /> API · {connectionLabels[fixture?.connection ?? 'disconnected']}</span>
-              <span>Worker · {fixture?.worker ?? 'unknown'}</span>
+              <span><Cable size={16} aria-hidden="true" /> API · {connectionLabels[connected?.connection ?? 'disconnected']}</span>
+              {fixture && <span>Worker · {fixture.worker}</span>}
             </div>
           </div>
         </header>
@@ -256,19 +272,24 @@ export function Workbench(props: WorkbenchProps) {
             <h1 ref={heading} tabIndex={-1}>{page.title}</h1>
             <p>{page.description}</p>
           </div>
+          {props.mode === 'standalone' && props.signIn}
           <Routes>
-            <Route path="/" element={<Overview assets={source?.assets ?? disconnected} />} />
-            <Route path="/assets" element={<ReadPanel state={source?.assets ?? disconnected}>{rows => <AssetList assets={rows} />}</ReadPanel>} />
+            <Route path="/" element={<Overview assets={source?.assets ?? disconnected} fixture={!!fixture} />} />
+            <Route path="/assets" element={<>{live?.assetForm}<ReadPanel state={source?.assets ?? disconnected}>{rows => <AssetList assets={rows} />}</ReadPanel></>} />
             <Route path="/assets/:assetId" element={<ReadPanel state={source?.assets ?? disconnected}>{rows => <AssetDetail assets={rows} />}</ReadPanel>} />
-            <Route path="/datasets" element={<ReadPanel state={source?.datasets ?? disconnected}>{rows => <DatasetList datasets={rows} />}</ReadPanel>} />
+            <Route path="/datasets" element={<>{live?.uploadForm}<ReadPanel state={source?.datasets ?? disconnected}>{rows => <DatasetList datasets={rows} live={!!live} />}</ReadPanel></>} />
+            <Route path="/datasets/:datasetId" element={live?.datasetDetail ?? placeholder('Open a dataset to inspect its validation report.')} />
             <Route path="/datasets/cycles/:cycleId" element={<CycleDetail source={source} />} />
             <Route path="/experiments" element={placeholder('Experiment results will appear after a development run completes.')} />
             <Route path="/models" element={placeholder('Frozen versions and their evaluation status will appear here.')} />
             <Route path="/review" element={placeholder('Predictions awaiting review and submitted human annotations will appear here.')} />
             <Route path="/monitoring" element={placeholder('Batch measurements will appear after processing. Performance requires accepted human labels.')} />
             <Route path="/jobs" element={<ReadPanel state={source?.jobs ?? disconnected}>{jobs => <JobList jobs={jobs} />}</ReadPanel>} />
-            <Route path="/jobs/:jobId" element={<ReadPanel state={source?.jobs ?? disconnected}>{jobs => <JobDetail jobs={jobs} worker={fixture?.worker ?? 'unknown'} />}</ReadPanel>} />
-            <Route path="/settings" element={placeholder('Workspace configuration is unavailable in the fixture workspace.')} />
+            <Route path="/jobs/:jobId" element={<>
+              <ReadPanel state={source?.jobs ?? disconnected}>{jobs => <JobDetail jobs={jobs} worker={fixture?.worker ?? 'unknown'} />}</ReadPanel>
+              {live?.cancelForm}
+            </>} />
+            <Route path="/settings" element={placeholder('Workspace configuration is unavailable in this version.')} />
             <Route path="*" element={<Link className="back-link" to="/"><ArrowDownRight size={18} aria-hidden="true" /> Open overview</Link>} />
           </Routes>
         </main>

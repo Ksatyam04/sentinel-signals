@@ -49,7 +49,7 @@ async function open(t, route = '/', options = {}) {
   return page;
 }
 
-test('the standalone shell renders all nine routes with no fixture controls or application calls', async t => {
+test('the signed-out shell renders all nine routes and only checks its local session', async t => {
   const page = await open(t, '/', { fixture: false });
   const navigation = page.getByRole('navigation', { name: 'Main navigation' });
   const titles = ['Overview', 'Assets', 'Datasets', 'Experiments', 'Models', 'Review', 'Monitoring', 'Jobs', 'Settings'];
@@ -72,7 +72,7 @@ test('the standalone shell renders all nine routes with no fixture controls or a
   assert.equal(await page.getByText('Test-only fixtures').count(), 0);
   assert.equal(await page.getByRole('table').count(), 0);
   assert.equal(await page.getByText('Signed out').count(), 1);
-  assert.deepEqual(requests.filter(path => /^\/(api|health)\b/.test(path)), []);
+  assert.deepEqual(requests.filter(path => /^\/(api|health)\b/.test(path)), ['/api/v1/me', '/api/v1/me']);
 });
 
 test('labeled row cards fit 390px with an operable keyboard menu and skip link', async t => {

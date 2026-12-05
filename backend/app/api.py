@@ -1,0 +1,261 @@
+"""S04 HTTP API and built workbench on the native loopback origin."""
+
+from pathlib import Path
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, FastAPI, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from psycopg import Error as DatabaseError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+from starlette.datastructures import UploadFile
+
+from backend.app.archives import EXCHANGE_FORMAT, MATRIX_FORMAT
+from backend.app.auth import Auth, authorize
+from backend.app.events import parse_cursor, read_events, stream
+from backend.app.store import Store
+from backend.app.validation_store import (
+    MIB, Problem, cancel_validation, create_asset, fetch_one, fetch_page, not_found, stage_archive, submit_archive,
+)
+from scripts.runtime import ROOT
+
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+PageSize = Annotated[int, Query(ge=1, le=100)]
+
+
+class StrictInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_max_length=2000)
+
+
+class Credentials(StrictInput):
+    email: Annotated[str, StringConstraints(strip_whitespace=True, max_length=254,
+                                           pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
+    password: str = Field(min_length=12, max_length=128)
+
+
+class AssetInput(StrictInput):
+    identifier: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    name: ShortText
+    location_label: str = Field(default="", max_length=160)
+    profile_id: UUID
+    provenance: Literal["user_declared", "synthetic_demo"]
+    domain_notes: str = ""
+
+
+class UploadInput(StrictInput):
+    asset_id: UUID
+    profile_id: UUID
+    name: ShortText
+    format: Literal[EXCHANGE_FORMAT, MATRIX_FORMAT]
+
+
+class CancelInput(StrictInput):
+    reason: str = Field(max_length=500)
+
+
+def problem_response(error: Problem) -> JSONResponse:
+    return JSONResponse(status_code=error.status, media_type="application/problem+json", content={
+        "type": "about:blank", "title": error.code.replace("_", " ").title(), "status": error.status,
+        "detail": error.detail, "code": error.code, "trace_id": str(uuid4()),
+    })
+
+
+def check_body_length(request: Request, limit: int) -> None:
+    length = request.headers.get("content-length", "")
+    if not length.isascii() or not length.isdigit() or len(length) > 10:
+        raise Problem(411, "CONTENT_LENGTH_REQUIRED", "Send a request with a valid Content-Length.")
+    if int(length) > limit:
+        raise Problem(413, "UPLOAD_LIMIT", "The request exceeds the permitted size.")
+
+
+def ready(store: Store) -> None:
+    with store.transaction() as conn:
+        conn.execute("SELECT * FROM sentinel_worker_tenants() LIMIT 1")
+
+
+def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
+    app = FastAPI(title="Sentinel Signals", docs_url=None, redoc_url=None)
+    auth = Auth(store)
+    tenant_api = APIRouter(prefix="/api/v1/tenants/{tenant_id}")
+
+    @app.middleware("http")
+    async def private_responses(request: Request, call_next):
+        try:
+            if request.method == "POST" and request.url.path.startswith("/api/"):
+                # The upload route applies the workspace-specific cap before multipart parsing.
+                check_body_length(request, 500 * MIB + 64 * 1024
+                                  if request.url.path.endswith("/datasets") else 16 * 1024)
+            response = await call_next(request)
+        except Problem as error:
+            response = problem_response(error)
+        if request.url.path.startswith(("/api/", "/health/")):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        return response
+
+    @app.exception_handler(Problem)
+    async def handle_problem(_request, error):
+        return problem_response(error)
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_input(_request, _error):
+        return problem_response(Problem(422, "INVALID_INPUT", "Check the required fields and their values."))
+
+    @app.exception_handler(HTTPException)
+    async def handle_http(_request, error):
+        return problem_response(Problem(error.status_code, "HTTP_REQUEST_FAILED", "This request could not be processed."))
+
+    @app.exception_handler(DatabaseError)
+    @app.exception_handler(OSError)
+    async def handle_dependency(_request, _error):
+        return problem_response(Problem(503, "SERVICE_UNAVAILABLE", "Local storage is temporarily unavailable."))
+
+    @app.get("/health/live")
+    def liveness():
+        return {"status": "ok"}
+
+    @app.get("/health/ready")
+    def readiness():
+        ready(store)
+        return {"status": "ok"}
+
+    @app.get("/api/v1/auth/csrf")
+    def csrf(request: Request, response: Response):
+        return auth.csrf(request, response)
+
+    @app.post("/api/v1/auth/login")
+    def login(body: Credentials, request: Request, response: Response):
+        return auth.login(request, response, body.email, body.password)
+
+    @app.get("/api/v1/me")
+    def me(request: Request):
+        return auth.me(request)
+
+    @app.post("/api/v1/auth/logout", status_code=204)
+    def logout(request: Request, response: Response):
+        auth.logout(request, response)
+
+    def page(request, tenant, relation, cursor, limit, **filters):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant)
+            return fetch_page(conn, tenant, relation, cursor, limit, **filters)
+
+    def detail(request, tenant, relation, record):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant)
+            return fetch_one(conn, tenant, relation, record)
+
+    @tenant_api.get("/profiles")
+    def profiles(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25):
+        return page(request, tenant_id, "profiles", cursor, limit)
+
+    @tenant_api.get("/assets")
+    def assets(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25):
+        return page(request, tenant_id, "assets", cursor, limit)
+
+    @tenant_api.get("/assets/{asset_id}")
+    def asset(request: Request, tenant_id: UUID, asset_id: UUID):
+        return detail(request, tenant_id, "assets", asset_id)
+
+    @tenant_api.post("/assets", status_code=201)
+    def register_asset(request: Request, tenant_id: UUID, body: AssetInput):
+        with store.transaction() as conn:
+            principal = authorize(conn, request, tenant_id, "submit")
+            return create_asset(conn, tenant_id, principal["actor_id"], principal["key"], body.model_dump(mode="json"))
+
+    @tenant_api.get("/datasets")
+    def datasets(request: Request, tenant_id: UUID, cursor: UUID | None = None,
+                 limit: PageSize = 25, asset_id: UUID | None = None):
+        return page(request, tenant_id, "datasets", cursor, limit, asset=asset_id)
+
+    @tenant_api.get("/datasets/{dataset_id}")
+    def dataset(request: Request, tenant_id: UUID, dataset_id: UUID):
+        return detail(request, tenant_id, "datasets", dataset_id)
+
+    @tenant_api.get("/datasets/{dataset_id}/cycles")
+    def cycles(request: Request, tenant_id: UUID, dataset_id: UUID, cursor: UUID | None = None,
+               limit: PageSize = 25):
+        return page(request, tenant_id, "cycles", cursor, limit, dataset=dataset_id)
+
+    def upload_allowance(request, tenant):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant, "submit")
+            configured = conn.execute("SELECT max_upload_mb FROM sentinel_settings WHERE tenant_id = %s",
+                                      (tenant,)).fetchone()
+            return (configured["max_upload_mb"] if configured else 100) * MIB
+
+    def submit(request, tenant, body, source, limit):
+        archive = stage_archive(store, tenant, source, limit)
+        try:
+            with store.transaction() as conn:
+                principal = authorize(conn, request, tenant, "submit")
+                result, created = submit_archive(conn, tenant, principal["actor_id"], principal["key"],
+                                                 body.model_dump(mode="json"), archive)
+        except Problem:
+            archive.path.unlink(missing_ok=True)
+            raise
+        # A database connection failure during commit can leave an unreferenced artifact.
+        # Preserve it for reconciliation because a committed row could already reference it.
+        if not created:
+            archive.path.unlink(missing_ok=True)
+        return result
+
+    @tenant_api.post("/datasets", status_code=202)
+    async def upload(request: Request, tenant_id: UUID):
+        limit = await run_in_threadpool(upload_allowance, request, tenant_id)
+        check_body_length(request, limit + 64 * 1024)
+        if not request.headers.get("content-type", "").lower().startswith("multipart/form-data;"):
+            raise Problem(415, "MULTIPART_REQUIRED", "Send the archive as multipart form data.")
+        async with request.form(max_files=1, max_fields=4, max_part_size=8192) as form:
+            archive = form.get("archive")
+            fields = {name: value for name, value in form.multi_items() if name != "archive"}
+            if len(form) != 5 or len(form.multi_items()) != 5 or not isinstance(archive, UploadFile):
+                raise Problem(422, "INVALID_UPLOAD", "Select an asset, sensor profile, format and archive.")
+            try:
+                body = UploadInput.model_validate(fields)
+            except ValueError:
+                raise Problem(422, "INVALID_UPLOAD", "Check the archive name, asset, profile and format.") from None
+            return await run_in_threadpool(submit, request, tenant_id, body, archive.file, limit)
+
+    @tenant_api.get("/jobs")
+    def jobs(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25):
+        return page(request, tenant_id, "jobs", cursor, limit)
+
+    @tenant_api.get("/jobs/{job_id}")
+    def job(request: Request, tenant_id: UUID, job_id: UUID):
+        return detail(request, tenant_id, "jobs", job_id)
+
+    @tenant_api.post("/jobs/{job_id}/cancel")
+    def cancel(request: Request, tenant_id: UUID, job_id: UUID, body: CancelInput):
+        with store.transaction() as conn:
+            principal = authorize(conn, request, tenant_id, "submit")
+            return cancel_validation(conn, tenant_id, principal["actor_id"], principal["key"], job_id, body.reason)
+
+    @tenant_api.get("/events")
+    def events(request: Request, tenant_id: UUID):
+        cursor = parse_cursor(request.headers.get("last-event-id"))
+        first = read_events(store, request, tenant_id, cursor)
+        return StreamingResponse(stream(store, request, tenant_id, cursor, first), media_type="text/event-stream",
+                                 headers={"X-Accel-Buffering": "no"})
+
+    app.include_router(tenant_api)
+    if (dist / "static").is_dir():
+        app.mount("/static", StaticFiles(directory=dist / "static"), name="static-assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def frontend(path: str, request: Request):
+        if path.startswith(("api/", "health/")):
+            raise not_found()
+        name = request.url.path.strip("/")
+        if name == "health.mjs" and (dist / name).is_file():
+            return FileResponse(dist / name, media_type="text/javascript")
+        if not (dist / "index.html").is_file():
+            raise Problem(503, "FRONTEND_BUILD_REQUIRED", "Build the frontend or start the Vite development server.")
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+
+    return app

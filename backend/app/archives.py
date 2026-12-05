@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import stat
 from struct import Struct
-from typing import BinaryIO, Iterator, NoReturn
+from typing import BinaryIO, Callable, Iterator, NoReturn
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 import zlib
 
@@ -45,11 +45,13 @@ SAFE_CYCLE_KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
 SAMPLE_INDEX = re.compile(r"0|[1-9][0-9]{0,8}")
 SAMPLE_VALUE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 EOCD = Struct("<4s4H2LH")
+SAMPLE_BYTES = Struct("<d")
 EOCD_SIGNATURE = b"PK\x05\x06"
 ZIP64_LOCATOR = b"PK\x06\x07"
 MANIFEST_BYTES = 64 * 1024
 CSV_LINE_BYTES = 4096
 MATRIX_LINE_BYTES = 512 * 1024
+SignalSink = Callable[[str, Channel, tuple[float, ...]], None]
 
 
 @dataclass(frozen=True)
@@ -131,16 +133,28 @@ def parse_archive(
     """
     if archive_format not in (EXCHANGE_FORMAT, MATRIX_FORMAT):
         reject("UNSUPPORTED_FORMAT", "Select an exchange or flat hydraulic matrix ZIP.")
+    with path.open("rb") as source:
+        return parse_stream(source, archive_format, limits)
+
+
+def parse_stream(
+    source: BinaryIO, archive_format: str, limits: ArchiveLimits,
+    *, on_signal: SignalSink | None = None, scratch: BinaryIO | None = None,
+) -> ParsedArchive:
+    """Optionally deliver complete native signals by cycle and channel."""
+    if archive_format not in (EXCHANGE_FORMAT, MATRIX_FORMAT):
+        reject("UNSUPPORTED_FORMAT", "Select an exchange or flat hydraulic matrix ZIP.")
+    if archive_format == EXCHANGE_FORMAT and on_signal is not None and scratch is None:
+        raise ValueError("Exchange signal reading requires an empty seekable scratch file.")
 
     budget = ParseBudget(limits)
     try:
-        with path.open("rb") as source:
-            member_count, directory_start = preflight_zip(source, limits)
-            with ZipFile(source) as archive:
-                validate_members(archive, archive_format, limits, member_count, directory_start)
-                if archive_format == EXCHANGE_FORMAT:
-                    return parse_exchange(archive, budget)
-                return parse_matrices(archive, budget)
+        member_count, directory_start = preflight_zip(source, limits)
+        with ZipFile(source) as archive:
+            validate_members(archive, archive_format, limits, member_count, directory_start)
+            if archive_format == EXCHANGE_FORMAT:
+                return parse_exchange(archive, budget, on_signal, scratch)
+            return parse_matrices(archive, budget, on_signal)
     except (BadZipFile, EOFError, UnicodeError, zlib.error):
         reject("INVALID_ARCHIVE", "The ZIP or its text content is malformed or unreadable.")
     except NotImplementedError:
@@ -326,10 +340,14 @@ class SampleCoverage:
         return True
 
 
-def parse_exchange(archive: ZipFile, budget: ParseBudget) -> ParsedArchive:
+def parse_exchange(
+    archive: ZipFile, budget: ParseBudget, on_signal: SignalSink | None, scratch: BinaryIO | None,
+) -> ParsedArchive:
     schema, provenance, notes = read_manifest(archive, budget)
     sample_counts = {channel.sensor_id: channel.samples_per_cycle for channel in schema.channels}
     cycles: dict[str, dict[str, SampleCoverage]] = {}
+    offsets: dict[tuple[str, str], int] = {}
+    next_offset = 0
     for cycle_key, sensor_id, raw_index, value in csv_rows(archive, "samples.csv", SAMPLE_HEADER, budget):
         if not SAFE_CYCLE_KEY.fullmatch(cycle_key):
             reject("INVALID_CYCLE_KEY", "Cycle IDs must use a bounded identifier of letters, digits, dots, dashes or underscores.")
@@ -352,6 +370,15 @@ def parse_exchange(archive: ZipFile, budget: ParseBudget) -> ParsedArchive:
         if not channels[sensor_id].add(index):
             reject("DUPLICATE_SAMPLE_INDEX", "A sample index occurs more than once for this cycle and channel.",
                    cycle_key=cycle_key, sensor_id=sensor_id)
+        if on_signal is not None and scratch is not None:
+            key = (cycle_key, sensor_id)
+            if key not in offsets:
+                offsets[key] = next_offset
+                next_offset += expected * SAMPLE_BYTES.size
+            offset = offsets[key] + index * SAMPLE_BYTES.size
+            if scratch.tell() != offset:
+                scratch.seek(offset)
+            scratch.write(SAMPLE_BYTES.pack(float(value)))
 
     if not cycles:
         reject("EMPTY_DATASET", "Supply at least one complete cycle.")
@@ -370,11 +397,17 @@ def parse_exchange(archive: ZipFile, budget: ParseBudget) -> ParsedArchive:
             if cycle_key in labels or label not in PROFILE_VALUES[2]:
                 reject("INVALID_LABEL", "A cycle can have at most one source label in {0, 1, 2}.", cycle_key=cycle_key)
             labels[cycle_key] = int(label)
+    if on_signal is not None and scratch is not None:
+        for cycle_key in cycles:
+            for channel in schema.channels:
+                scratch.seek(offsets[cycle_key, channel.sensor_id])
+                layout = Struct(f"<{channel.samples_per_cycle}d")
+                on_signal(cycle_key, channel, layout.unpack(scratch.read(layout.size)))
     return ParsedArchive(schema, provenance, notes,
                          tuple(ParsedCycle(cycle_key, labels.get(cycle_key)) for cycle_key in cycles))
 
 
-def parse_matrices(archive: ZipFile, budget: ParseBudget) -> ParsedArchive:
+def parse_matrices(archive: ZipFile, budget: ParseBudget, on_signal: SignalSink | None) -> ParsedArchive:
     cycles = []
     for number, line in enumerate(text_lines(archive, "profile.txt", budget, CSV_LINE_BYTES), 1):
         budget.check_cycles(number)
@@ -391,13 +424,15 @@ def parse_matrices(archive: ZipFile, budget: ParseBudget) -> ParsedArchive:
     members = set(archive.namelist())
     channels = tuple(channel for channel in CHANNEL_BY_ID.values() if f"{channel.sensor_id}.txt" in members)
     for channel in channels:
-        validate_matrix(archive, budget, channel, len(cycles))
+        validate_matrix(archive, budget, channel, len(cycles), on_signal)
     schema = SensorSchema(SCHEMA_KEY, SCHEMA_VERSION, DURATION_SECONDS, channels)
     provenance = SYNTHETIC_PROVENANCE if archive.comment == SYNTHETIC_PROVENANCE.encode("ascii") else USER_PROVENANCE
     return ParsedArchive(schema, provenance, "", tuple(cycles))
 
 
-def validate_matrix(archive: ZipFile, budget: ParseBudget, channel: Channel, cycle_count: int) -> None:
+def validate_matrix(
+    archive: ZipFile, budget: ParseBudget, channel: Channel, cycle_count: int, on_signal: SignalSink | None,
+) -> None:
     number = 0
     sensor_id = channel.sensor_id
     for number, line in enumerate(text_lines(archive, f"{sensor_id}.txt", budget, MATRIX_LINE_BYTES), 1):
@@ -411,6 +446,8 @@ def validate_matrix(archive: ZipFile, budget: ParseBudget, channel: Channel, cyc
         if not all(finite_sample(sample) for sample in samples):
             reject("INVALID_SAMPLE_VALUE", "Sample values must be finite decimal numbers.",
                    cycle_key=str(number), sensor_id=sensor_id)
+        if on_signal is not None:
+            on_signal(str(number), channel, tuple(map(float, samples)))
     if number != cycle_count:
         reject("MATRIX_CYCLE_COUNT", "The matrix contains fewer rows than profile.txt.",
                cycle_key=str(number + 1), sensor_id=sensor_id)

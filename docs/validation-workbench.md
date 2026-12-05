@@ -1,0 +1,31 @@
+# S04 asset and validation workbench
+
+The React workbench restores an HttpOnly cookie session on load. It resolves the selected workspace from active memberships and reads tenant-scoped asset, dataset, job and cycle records. Owners and editors can register assets, upload local ZIPs and request cancellation. Viewers can read records. Requests use the same origin through the API's built frontend or the Vite proxy.
+
+## Upload and worker lifecycle
+
+1. The API verifies the browser origin, session, membership, role, CSRF and idempotency key before accepting a multipart upload. It streams the already size-bounded file into ignored `data/uploads/<tenant-id>/` storage, hashes it, flushes it, and finalizes it with a server-generated name.
+2. One transaction records the original as quarantined pending validation, creates the dataset and queued job, and appends the audit and SSE records. An identical replay returns the original receipt. A changed request under the same key returns HTTP 409. A lost commit acknowledgement can leave an unreferenced original for reconciliation.
+3. The worker claims a 30-second lease, commits, and starts a bounded subprocess that checks the recorded SHA-256 and parses the archive. It renews the lease during long parsing and checks cancellation. The worker closes the parser process and its output before publishing the result or making a timed-out job retryable. Expired attempts can be picked up again. Only the current, unexpired lease can publish.
+4. The worker validates archive structure, native rates, units, duration, required profile channels and sample coverage. A valid archive records metadata and accepted cycle identities. A data error quarantines the whole archive and persists structured findings. If the parser identifies the failing cycle, it also persists that cycle and its finding. Archive-level failures may identify zero cycles. A cancelled job keeps its original quarantined. Technical failures retry within the job's attempt budget.
+5. The browser renders committed stages, findings and cycle counts. A valid dataset also displays the actual channel names, native units, sample rates and sample counts from the worker's stored manifest. The tenant event stream replays from `Last-Event-ID` within the latest 1,000 tenant events. Missing or unavailable cursors trigger a snapshot refresh. The browser polls authorized endpoints when the stream drops and periodically reconciles while streaming.
+
+The default compressed limit is 100 MiB and the default expanded limit is 2,048 MiB. Workspace settings in PostgreSQL can supply both caps. The parser also applies member, compression, row and cycle bounds. Retention and reference import are later work. [Archive validation and limits](archive-validation.md)
+
+The API uses a selector event loop and a five-second graceful shutdown timeout. The Windows verification run caught a Proactor socket reset during forced SSE reconnect that left the disposable server waiting to shut down. The native launcher and browser test now share the same Uvicorn configuration.
+
+## Data and evaluation boundaries
+
+The original synthetic fixtures contain invented signal values and optional illustrative pump-leakage labels. They exercise loader behavior and carry synthetic provenance. Matrix uploads use the documented UCI layout. A user-submitted archive can be compatible while remaining outside the verified physical domain. The upload route assigns user-declared or synthetic provenance and exposes no accepted annotation or reference target for these imports. Trusted reference import, human label review and the one-time release holdout remain separate workflows. [Evaluation protocol](../ML_EVALUATION.md)
+
+## Verification
+
+Run `npm.cmd run build` and `python -m scripts.project validation-test` with port 8103 free. The check applies the migration chain in a uniquely named schema in the configured PostgreSQL database and uses the ordinary runtime role for every product request and worker job. Chromium drives the built sign-in, asset creation and ZIP upload. The check inspects file hashes and PostgreSQL records after the worker runs and exercises CSRF, idempotency, viewer and cross-tenant authorization. It interrupts SSE in the test harness and inspects the cursor Chromium sends on automatic reconnect. It also checks polling, refresh and quarantine. Test identities and archives are disposable. Local screenshots of the synthetic reports are kept in ignored `logs/s04-browser-*/` directories for review.
+
+On 2026-12-02, `python -m scripts.project verify` exited 0 on Windows with Python 3.12.10, Node 24.18.0, Chromium 158.0.8127.37 and PostgreSQL 17.12. It passed 25 Python tests, 15 frontend tests, the production build, the database smoke probe and the separate authorization check across 25 tenant tables. The ignored `logs/verify-s04-20261202T170420.220365Z.json` records the final command exits and source hashes. An intermediate run hit the harness's 40-second browser checkpoint deadline. The final run used a 90-second deadline and reports early Chromium exit separately.
+
+Chromium registered a synthetic asset and submitted a compatible one-cycle archive. The worker persisted five native channel definitions, the cycle identity and its synthetic provenance finding. The stored bytes matched the submitted SHA-256. Replaying the upload returned the same receipt without creating duplicate bytes, and a second workspace could not read its records or events.
+
+Reload restored the queued state. After forced SSE interruption, Chromium sent its prior cursor, the server replayed a committed job event, and a separate browser context with streaming blocked recovered findings through polling. The worker quarantined six rejected archives covering malformed samples, wrong units, wrong rates, missing channels, unsafe member paths and the expansion cap. Reload preserved the malformed sample's quarantine report. The run also verified cancellation, stale-lease fencing and one successful retry of an expired attempt. Synthetic validation reports were inspected at 1440×900, 1920×1080, 768×1024 and 390×844.
+
+A focused process check confirmed that the worker reaped real Windows child processes before publication on cancellation and timeout. A simulated cleanup failure left the lease in place for expiry recovery.

@@ -30,7 +30,7 @@ def verify_disposable(migration: DatabaseLogin, runtime: DatabaseLogin) -> None:
     try:
         if migrate(migration, runtime, schema) != "created" or migrate(migration, runtime, schema) != "current":
             raise PrerequisiteError("Expected a fresh ordered migration and an idempotent rerun.")
-        print("S01 clean migration applied shared core, domain schema and 0002. A rerun matched all hashes.", flush=True)
+        print("S01 clean migration applied the full chain. A rerun matched all hashes.", flush=True)
         verify_catalog(runtime, schema)
 
         fixtures = (SQL_FIXTURES / "s01_fixtures.sql").read_text(encoding="utf-8")

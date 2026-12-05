@@ -2,7 +2,8 @@ openapi: 3.1.0
 info:
   title: Sentinel Signals implementation contract
   version: 0.1.0
-  description: 'Proposed contract, not an implemented service. Shared auth: /api/v1/auth/register,
+  description: 'S04 implements local sign-in, asset registration, archive uploads, validation reads,
+    and durable validation jobs and events. Remaining operations describe future work. Shared auth: /api/v1/auth/register,
     login, logout, csrf and /api/v1/me. HttpOnly sentinel_session cookie; X-CSRF-Token
     on every mutation including pre-auth login. Roles owner/editor/viewer. Shared
     core.sql precedes domain schema. Idempotency key is scoped by tenant, actor and
@@ -1665,6 +1666,28 @@ components:
       - quarantined_cycles
       - findings
       - schema_compatible
+    NativeSchema:
+      type: object
+      additionalProperties: false
+      properties:
+        schema_key:
+          type: string
+          const: hydraulic-cycle-v1
+        schema_version:
+          type: integer
+          const: 1
+        duration_seconds:
+          type: number
+          const: 60
+        channels:
+          type: array
+          items:
+            $ref: '#/components/schemas/Channel'
+      required:
+      - schema_key
+      - schema_version
+      - duration_seconds
+      - channels
     Dataset:
       type: object
       additionalProperties: false
@@ -1711,6 +1734,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/ValidationReport'
           - type: 'null'
+        native_schema:
+          description: Native channels recorded by the validation worker for a valid dataset.
+          anyOf:
+          - $ref: '#/components/schemas/NativeSchema'
+          - type: 'null'
         validation_job_id:
           anyOf:
           - type: string
@@ -1729,6 +1757,7 @@ components:
       - provenance
       - source_sha256
       - validation
+      - native_schema
       - validation_job_id
       - created_at
     UploadRequest:

@@ -146,6 +146,21 @@ h3 { font-size: 1rem; }
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 16px; margin-bottom: 0; }
 .facts dt { color: var(--muted); font-size: .875rem; }
 .facts dd { margin: 4px 0 0; }
+.workflow-form, .validation-report { margin-block: 16px; }
+.workflow-form fieldset {
+  display: grid; align-items: end; gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  border: 0; padding: 0; margin: 16px 0 0; min-inline-size: 0;
+}
+.workflow-form input, .workflow-form select { width: 100%; min-width: 0; }
+.workflow-form button { justify-self: start; }
+.workflow-form .form-note { grid-column: 1 / -1; grid-row: auto; font-size: .875rem; }
+.workflow-form [role="alert"] { margin-top: 12px; }
+.native-channels { margin-top: 16px; border: 1px solid var(--border); border-radius: 6px; }
+.native-channels summary, .native-channels p { padding: 8px 12px; }
+.native-channels summary { font-weight: 650; }
+.native-channels tbody th { background: none; border-top: 1px solid var(--divider); }
+.validation-job { display: grid; gap: 8px; margin-top: 16px; justify-items: start; }
 .job-progress { display: grid; gap: 8px; margin-top: 16px; }
 .job-progress progress { accent-color: var(--blue); height: 16px; width: min(100%, 440px); }
 

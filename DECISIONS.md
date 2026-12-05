@@ -17,3 +17,13 @@ A schema-owner function gives the runtime login a narrow way to verify session d
 ## 2026-12-01 · S03 separates the shell and fixture entry points
 
 The shell needs browser coverage before authenticated API routes exist. The Vite development server exposes a separate test entry that supplies synthetic records to the shared components. The production entry supplies a disconnected state, and the build excludes the fixture entry and its data. A frontend-specific dependency lock supports the existing CI workflow and preserves the root lock. The component tests use an installed Chromium browser to verify native focus, progress semantics and responsive layout. [Frontend verification](docs/frontend-shell.md)
+
+## 2026-12-02 · S04 commits validation and replay state together
+
+Uploads finalize local archive bytes before creating their database pointers. Validation runs in a supervised child after the worker commits its lease. The worker reaps the child before recording cancellation or making a timed-out job eligible for retry. The completion transaction fences by lease and commits cycle findings, dataset and file status, job results and the event together. Tenant event writers serialize before taking an event ID so reconnect cursors follow commit order. The browser rereads authorized resource state on events and polls during interruptions. [Validation lifecycle](docs/validation-workbench.md)
+
+## 2026-12-04 · S05 binds split inputs to a ZIP and groups exact cycle copies
+
+Cycle keys join samples and labels within one ZIP. Split construction also checks the ZIP digest and format because distinct archives can reuse the same row keys. The canonical signal hash groups identical native anchor samples across copies, independent of the ZIP digest. Use the digest to identify the input and the canonical hash to enforce partition boundaries and support the future exposure ledger. [Feature and split verification](docs/features-and-splits.md#verification)
+
+Loading a split reproduces the canonical JSON from the same validated inputs and declared options. This binds the ordering, class counts, predictor names and scientific limitations to the saved artifact. An assignment digest identifies those bytes. The exposure ledger governs eligibility for release evaluation. [Evaluation protocol](ML_EVALUATION.md#stable-exposure-and-evaluation-bundles)

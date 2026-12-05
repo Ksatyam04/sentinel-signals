@@ -34,7 +34,7 @@ def baseline_body(name: str) -> str:
 
 
 def schema_path(schema: str) -> str:
-    if schema != "public" and not re.fullmatch(r"sentinel_s0[14]_[0-9a-f]{32}", schema):
+    if schema != "public" and not re.fullmatch(r"sentinel_s0[146]_[0-9a-f]{32}", schema):
         raise PrerequisiteError("Invalid Sentinel migration schema.")
     return f'SET LOCAL search_path TO "{schema}", pg_temp;'
 

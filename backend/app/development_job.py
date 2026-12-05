@@ -1,0 +1,47 @@
+"""Subprocess entry point for bounded feature extraction and model fitting."""
+
+from pathlib import Path
+import sys
+
+from backend.app.experiment_artifacts import digest_file, read_json
+
+
+def extract(plan, workspace):
+    from backend.app.archives import ArchiveLimits
+    from backend.app.experiment_inputs import write_features
+    from backend.app.features import extract_archive_features
+
+    path = Path(plan["archive"])
+    if digest_file(path) != plan["source_sha256"]:
+        return 2
+    batch, _ = extract_archive_features(
+        path, archive_format=plan["format"], profile=plan["profile"], extractor_version=plan["extractor_version"],
+        limits=ArchiveLimits(**plan["archive_limits"]), scratch_dir=workspace,
+    )
+    if batch.source_sha256 != plan["source_sha256"]:
+        return 2
+    write_features(workspace / "features.parquet", batch)
+    (workspace / "step-1").touch()
+    return 0
+
+
+def main():
+    kind, folder = sys.argv[1:]
+    workspace = Path(folder)
+    plan = workspace / "input.json"
+    try:
+        if kind == "extract_features":
+            return extract(read_json(plan), workspace)
+        if kind == "development_experiment":
+            from backend.app.development_fit import run
+            run(plan, workspace)
+            return 0
+    except (ValueError, FloatingPointError):
+        return 3
+    except Exception:
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

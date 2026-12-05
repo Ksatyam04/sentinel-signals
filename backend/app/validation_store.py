@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
+from backend.app.experiment_config import EXPERIMENT_KIND, FEATURE_KIND
 from backend.app.store import Store, VALIDATION_KIND, emit, job_event, tenant_lock
 
 MIB = 1024 * 1024
@@ -246,11 +247,12 @@ def cancel_validation(conn, tenant, actor, key, job_id, reason) -> dict:
     if previous is not None:
         return previous
     row = conn.execute("""
-        SELECT j.status, j.cancel_requested_at, d.id AS dataset_id
-        FROM job_runs j JOIN sentinel_datasets d ON (d.tenant_id, d.validation_job_id) = (j.tenant_id, j.id)
-        WHERE j.tenant_id = %s AND j.id = %s AND j.kind = %s
+        SELECT j.status, j.cancel_requested_at, COALESCE(d.id, (j.payload->>'dataset_id')::uuid) AS dataset_id
+        FROM job_runs j LEFT JOIN sentinel_datasets d ON (d.tenant_id, d.validation_job_id) = (j.tenant_id, j.id)
+        WHERE j.tenant_id = %s AND j.id = %s AND j.kind = ANY(%s)
+          AND (j.kind <> %s OR d.id IS NOT NULL)
         FOR UPDATE OF j
-    """, (tenant, job_id, VALIDATION_KIND)).fetchone()
+    """, (tenant, job_id, [VALIDATION_KIND, FEATURE_KIND, EXPERIMENT_KIND], VALIDATION_KIND)).fetchone()
     if row is None:
         raise not_found()
     if row["status"] in ("queued", "running") and row["cancel_requested_at"] is None:

@@ -1,4 +1,4 @@
-"""S04 HTTP API and built workbench on the native loopback origin."""
+"""Sentinel HTTP API and built workbench on the native loopback origin."""
 
 from pathlib import Path
 from typing import Annotated, Literal
@@ -17,6 +17,8 @@ from starlette.datastructures import UploadFile
 from backend.app.archives import EXCHANGE_FORMAT, MATRIX_FORMAT
 from backend.app.auth import Auth, authorize
 from backend.app.events import parse_cursor, read_events, stream
+from backend.app.experiment_config import ExperimentRequest, FeatureRequest, SplitRequest
+from backend.app.experiment_store import create_split, read_records, submit_experiment, submit_features
 from backend.app.store import Store
 from backend.app.validation_store import (
     MIB, Problem, cancel_validation, create_asset, fetch_one, fetch_page, not_found, stage_archive, submit_archive,
@@ -229,6 +231,57 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
     @tenant_api.get("/jobs/{job_id}")
     def job(request: Request, tenant_id: UUID, job_id: UUID):
         return detail(request, tenant_id, "jobs", job_id)
+
+    @tenant_api.post("/datasets/{dataset_id}/features", status_code=202)
+    def extract_features(request: Request, tenant_id: UUID, dataset_id: UUID, body: FeatureRequest):
+        with store.transaction() as conn:
+            principal = authorize(conn, request, tenant_id, "submit")
+            return submit_features(conn, tenant_id, principal["actor_id"], principal["key"], dataset_id,
+                                   body.model_dump(mode="json"))
+
+    @tenant_api.post("/split-protocols", status_code=201)
+    def split(request: Request, tenant_id: UUID, body: SplitRequest):
+        with store.transaction() as conn:
+            principal = authorize(conn, request, tenant_id, "submit")
+            return create_split(store, conn, tenant_id, principal["actor_id"], principal["key"],
+                                body.model_dump(mode="json"))
+
+    @tenant_api.post("/experiments", status_code=202)
+    def experiment(request: Request, tenant_id: UUID, body: ExperimentRequest):
+        with store.transaction() as conn:
+            principal = authorize(conn, request, tenant_id, "submit")
+            return submit_experiment(conn, tenant_id, principal["actor_id"], principal["key"],
+                                     body.model_dump(mode="json"))
+
+    def read_development(request, tenant, relation, **query):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant)
+            return read_records(conn, tenant, relation, **query)
+
+    @tenant_api.get("/feature-sets/{feature_set_id}")
+    def feature_set(request: Request, tenant_id: UUID, feature_set_id: UUID):
+        return read_development(request, tenant_id, "feature-sets", record=feature_set_id)
+
+    @tenant_api.get("/split-protocols")
+    def splits(request: Request, tenant_id: UUID, dataset_id: UUID | None = None,
+               cursor: UUID | None = None, limit: PageSize = 25):
+        return read_development(request, tenant_id, "split-protocols", dataset=dataset_id, cursor=cursor, limit=limit)
+
+    @tenant_api.get("/experiments")
+    def experiments(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25):
+        return read_development(request, tenant_id, "experiments", cursor=cursor, limit=limit)
+
+    @tenant_api.get("/experiments/{experiment_id}")
+    def get_experiment(request: Request, tenant_id: UUID, experiment_id: UUID):
+        return read_development(request, tenant_id, "experiments", record=experiment_id)
+
+    @tenant_api.get("/models")
+    def models(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25):
+        return read_development(request, tenant_id, "models", cursor=cursor, limit=limit)
+
+    @tenant_api.get("/models/{model_id}")
+    def model(request: Request, tenant_id: UUID, model_id: UUID):
+        return read_development(request, tenant_id, "models", record=model_id)
 
     @tenant_api.post("/jobs/{job_id}/cancel")
     def cancel(request: Request, tenant_id: UUID, job_id: UUID, body: CancelInput):

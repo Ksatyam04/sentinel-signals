@@ -4,7 +4,7 @@ Local industrial sensor analysis with reproducible model evaluation and serving.
 
 ## Native Windows setup
 
-The AI-assisted reference implementation includes sign-in, asset registration, local archive uploads, and PostgreSQL-backed validation jobs and findings. [Validation workbench](docs/validation-workbench.md)
+The AI-assisted reference implementation includes sign-in, asset registration, local archive uploads, PostgreSQL-backed validation, and a local API for bounded development experiments. [Validation workbench](docs/validation-workbench.md) · [Development experiments](docs/development-experiments.md)
 
 Use Python 3.12, Node.js 24 LTS with npm, Git, and the configured PostgreSQL 17 `psql` executable on `PATH`. The browser checks use installed Google Chrome or the Chromium executable specified in `SENTINEL_TEST_BROWSER`. The database checks use the existing native service at `127.0.0.1:5433/sentinel_dev`.
 
@@ -43,7 +43,8 @@ python -m scripts.project verify
 | `migrate` | Applies shared core, domain DDL, and migrations 0002 and 0003 in order. On the provisioned development baseline, verifies both baseline hashes before adopting the schema. Reruns verify the migration ledger. |
 | `db-test` | Applies and reruns migrations in a disposable schema in `sentinel_dev`, checks two synthetic tenants and three roles through the runtime login, then checks the installed privileges in `public` read-only. |
 | `validation-test` | Uses the built frontend, Chromium, native PostgreSQL, a disposable schema and a real worker. Requires port 8103 to be free. |
-| `verify` | Runs the native checks, frontend build, database authorization suite and validation workbench integration. It records exit codes and source hashes in ignored `logs/verify-s04-*.json` files. |
+| `experiment-test` | Uploads synthetic native cycles over local HTTP and verifies feature extraction, split lineage, real fits, artifact hashes, tenant access and a sealed holdout in a disposable schema. |
+| `verify` | Runs the native checks, frontend build, database authorization, development experiment and browser validation suites. Records exit codes and source hashes in ignored `logs/verify-*.json` files. |
 
 ## Validate a local archive
 
@@ -60,11 +61,15 @@ Declare the asset **Synthetic** and choose **Exchange ZIP** for the generated fi
 
 Run `python -m unittest backend.tests.test_archives -v` from the repository root with Python 3.12. The tests generate labeled synthetic exchange and matrix ZIPs and verify the parser and compatibility rules without a PostgreSQL connection or local configuration.
 
-The parser reads a staged local ZIP and returns the validated native channel schema and cycle metadata, or structured rejection findings. Both formats use 60-second cycles with the five required starting channels. Model compatibility also checks the exact feature extractor version and reports the physical-domain warning separately. Verified UCI import and model workflows are later milestones. [Archive format, fixtures and verification](docs/archive-validation.md)
+The parser reads a staged local ZIP and returns the validated native channel schema and cycle metadata, or structured rejection findings. Both formats use 60-second cycles with the five required starting channels. Model compatibility also checks the exact feature extractor version and reports the physical-domain warning separately. Verified UCI import, release evaluation and serving are later milestones. [Archive format, fixtures and verification](docs/archive-validation.md)
 
 ## Extract native-cycle features and audit a split
 
 The offline Python pipeline reads an exchange or matrix ZIP through the native channel validator used by the worker. It produces versioned predictors with native units and rates and returns the source labels separately, bound to the same ZIP digest. The manifest keeps aliases of the same native cycle together and requires every window to inherit its parent cycle's development fold or final holdout. Reloading the saved manifest reproduces its assignments, predictor schema, class support and limitations from the original inputs. Reproduce the synthetic checks with `python -m unittest backend.tests.test_features_splits -v`. [Feature definitions, split protocol and Python usage](docs/features-and-splits.md)
+
+## Run a bounded development experiment
+
+Run `python -m scripts.project experiment-test` for the complete local HTTP workflow on generated data. With the API and worker running, an editor or owner can also submit feature extraction for a validated dataset, seal a split, and queue a dummy classifier, scaled logistic regression and small random forest through the tenant API. Read actual class support, fold metrics, mistakes and budgets after the worker finishes. PostgreSQL links each candidate to its private, checksummed model artifact. Use the API for this milestone. [API walkthrough, model and dataset cards](docs/development-experiments.md)
 
 ## Project documentation
 

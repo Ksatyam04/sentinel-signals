@@ -1,4 +1,4 @@
-"""Claim, supervise and publish archive-validation jobs under a bounded lease."""
+"""Run the local validation and development queues under bounded leases."""
 
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -288,7 +288,10 @@ def run_job(store, lease):
 
 
 def work(store: Store, *, once: bool = False, ready=None):
-    worker_id = f"sentinel-validation-{uuid4()}"
+    from backend.app import development_worker
+
+    worker_id = f"sentinel-worker-{uuid4()}"
+    handlers = deque(((claim, run_job), (development_worker.claim, development_worker.run_job)))
     rotation = deque()
     while True:
         with store.transaction() as conn:
@@ -300,10 +303,15 @@ def work(store: Store, *, once: bool = False, ready=None):
         for _ in range(len(rotation)):
             tenant = rotation[0]
             rotation.rotate(-1)
-            lease = claim(store, tenant, worker_id)
-            if lease is not None:
-                run_job(store, lease)
-                break
+            for claim_next, execute in handlers:
+                lease = claim_next(store, tenant, worker_id)
+                if lease is not None:
+                    execute(store, lease)
+                    break
+            else:
+                continue
+            handlers.rotate()
+            break
         else:
             if once:
                 return
@@ -323,7 +331,7 @@ def main() -> int:
     except KeyboardInterrupt:
         return 130
     except Exception:
-        print("The validation worker stopped. Check the migrations, local storage and database connection.",
+        print("The local worker stopped. Check the migrations, local storage and database connection.",
               file=sys.stderr)
         return 1
 

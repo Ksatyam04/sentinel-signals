@@ -84,7 +84,7 @@ def test() -> int:
 
 
 def verify() -> int:
-    print("Running native runtime, tenant security and validation workbench verification.", flush=True)
+    print("Running native runtime, tenant security, validation and development experiment verification.", flush=True)
     runtime_report = doctor()
     stages = [
         ("python -m scripts.project doctor", 0),
@@ -92,6 +92,7 @@ def verify() -> int:
         ("npm run build", npm("build")),
         ("python -m scripts.project smoke", run([sys.executable, "-m", "scripts.project", "smoke"])),
         ("python -m scripts.project db-test", run([sys.executable, "-m", "scripts.project", "db-test"])),
+        ("python -m scripts.project experiment-test", run([sys.executable, "-m", "scripts.project", "experiment-test"])),
     ]
     if stages[2][1] == 0:
         stages.append(("python -m scripts.project validation-test",
@@ -99,7 +100,7 @@ def verify() -> int:
     commit = capture([executable("git"), "rev-parse", "HEAD"], "Could not identify the Git checkpoint.")
     timestamp = datetime.now(timezone.utc)
     manifest = {
-        "scope": "Native runtime, migrations, authorization and S04 browser upload and validation",
+        "scope": "Native runtime, authorization, S04 browser validation and S06 development experiments",
         "recorded_at": timestamp.isoformat(),
         "base_commit": commit,
         "platform": {"os": platform.system(), "architecture": platform.machine(), "logical_cpus": os.cpu_count()},
@@ -110,11 +111,18 @@ def verify() -> int:
             for name in ("backend/app/api.py", "backend/app/worker.py", "frontend/src/live-workbench.tsx",
                          "backend/tests/validation_integration.py", "frontend/tests/validation.integration.mjs")
         },
+        "development_source_sha256": {
+            name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+            for name in ("backend/app/experiment_config.py", "backend/app/experiment_store.py",
+                         "backend/app/experiment_artifacts.py", "backend/app/experiment_inputs.py",
+                         "backend/app/development_worker.py", "backend/app/development_job.py",
+                         "backend/app/development_fit.py", "backend/tests/experiment_integration.py")
+        },
         "checks": [{"command": command, "exit_code": code} for command, code in stages],
         "artifacts": ["dist/index.html", "dist/health.mjs"] if stages[2][1] == 0 else [],
-        "deferred": ["verified reference import", "model evaluation"],
+        "deferred": ["verified reference import", "final release evaluation"],
     }
-    target = ROOT / "logs" / f"verify-s04-{timestamp:%Y%m%dT%H%M%S.%fZ}.json"
+    target = ROOT / "logs" / f"verify-{timestamp:%Y%m%dT%H%M%S.%fZ}.json"
     target.parent.mkdir(exist_ok=True)
     target.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"Verification record written to {target.relative_to(ROOT)}.")
@@ -131,6 +139,7 @@ def launch_application(command: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("doctor", "test", "smoke", "verify", "db-test", "validation-test",
+                                            "experiment-test",
                                             *APPLICATION_MODULES))
     command = parser.parse_args().command
     if sys.prefix == sys.base_prefix:
@@ -154,6 +163,10 @@ def main() -> int:
             if not all(importlib.util.find_spec(module) for module in ("fastapi", "psycopg", "uvicorn")):
                 raise PrerequisiteError("Install backend/requirements.txt for the S04 integration check.")
             return run([sys.executable, "-m", "backend.tests.validation_integration"])
+        elif command == "experiment-test":
+            if not all(importlib.util.find_spec(mod) for mod in ("pyarrow", "sklearn", "threadpoolctl")):
+                raise PrerequisiteError("Install backend/requirements.txt for the S06 integration check.")
+            return run([sys.executable, "-m", "backend.tests.experiment_integration"])
         else:
             return launch_application(command)
     except PrerequisiteError as error:

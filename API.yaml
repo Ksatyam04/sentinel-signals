@@ -350,6 +350,7 @@ paths:
       operationId: createSplit
       summary: Freeze an auditable cycle partition
       description: 'Minimum role: editor. All resource lookups are tenant-scoped. Mutation replay rechecks authorization.
+        Binds the newest completed feature set for the dataset and returns its ID.
         Resolve stable native-cycle identities across archive aliases/reimports. A new seed or protocol does not reset
         prior development/inspection/final exposure; windows inherit the original cycle group.'
       parameters:
@@ -398,7 +399,8 @@ paths:
       operationId: runExperiment
       summary: Run bounded development-only candidates
       description: 'Minimum role: editor. All resource lookups are tenant-scoped.
-        Mutation replay rechecks authorization.'
+        Mutation replay rechecks authorization. The feature set must match the sealed split.
+        Candidate configurations must be distinct and fit the declared candidate budget.'
       parameters:
       - $ref: '#/components/parameters/TenantId'
       - $ref: '#/components/parameters/CSRF'
@@ -1954,6 +1956,8 @@ components:
           - cycle_index_sensitivity
         seed:
           type: integer
+          minimum: -2147483648
+          maximum: 2147483647
         holdout_fraction:
           type: number
           minimum: 0.1
@@ -1978,6 +1982,9 @@ components:
         dataset_id:
           type: string
           format: uuid
+        feature_set_id:
+          type: [string, 'null']
+          format: uuid
         method:
           type: string
           maxLength: 80
@@ -1985,10 +1992,10 @@ components:
           type: string
           maxLength: 64
         development_cycles:
-          type: integer
+          type: [integer, 'null']
           minimum: 0
         holdout_cycles:
-          type: integer
+          type: [integer, 'null']
           minimum: 0
         holdout_state:
           type: string
@@ -2004,6 +2011,7 @@ components:
       required:
       - id
       - dataset_id
+      - feature_set_id
       - method
       - assignment_sha256
       - development_cycles
@@ -2020,20 +2028,44 @@ components:
           - dummy
           - logistic_regression
           - random_forest
-          - hist_gradient_boosting
         regularization_c:
           type: number
           exclusiveMinimum: 0
+          maximum: 100
+          default: 1
         n_estimators:
           type: integer
           minimum: 10
-          maximum: 300
+          maximum: 128
+          default: 32
         max_depth:
           type: integer
           minimum: 1
-          maximum: 16
+          maximum: 8
+          default: 5
       required:
       - algorithm
+      oneOf:
+      - properties:
+          algorithm:
+            const: dummy
+        not:
+          anyOf:
+          - required: [regularization_c]
+          - required: [n_estimators]
+          - required: [max_depth]
+      - properties:
+          algorithm:
+            const: logistic_regression
+        not:
+          anyOf:
+          - required: [n_estimators]
+          - required: [max_depth]
+      - properties:
+          algorithm:
+            const: random_forest
+        not:
+          required: [regularization_c]
     ResourceBudget:
       type: object
       additionalProperties: false
@@ -2041,7 +2073,7 @@ components:
         cpu_threads:
           type: integer
           minimum: 1
-          maximum: 4
+          maximum: 2
         max_seconds:
           type: integer
           minimum: 30
@@ -2172,6 +2204,12 @@ components:
         job_id:
           type: string
           format: uuid
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/Candidate'
+        resource_budget:
+          $ref: '#/components/schemas/ResourceBudget'
         candidate_model_ids:
           type: array
           items:
@@ -2181,13 +2219,20 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Metrics'
+        development_report:
+          description: Present after successful publication. Contains development-only fold and aggregate metrics,
+            mistakes, refit timings, run resource use, package versions and source, feature and split hashes.
+          type: [object, 'null']
       required:
       - id
       - feature_set_id
       - split_protocol_id
       - job_id
+      - candidates
+      - resource_budget
       - candidate_model_ids
       - development_metrics
+      - development_report
     Model:
       type: object
       additionalProperties: false
@@ -2225,7 +2270,9 @@ components:
           description: Derived from actual verified training provenance, separately from measured evaluation success;
             never defaults to reference-rig status.
         development_metrics:
-          $ref: '#/components/schemas/Metrics'
+          anyOf:
+          - $ref: '#/components/schemas/Metrics'
+          - type: 'null'
         frozen_at:
           anyOf:
           - type: string

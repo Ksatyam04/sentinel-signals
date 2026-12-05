@@ -32,7 +32,9 @@ Route code selects the capability and calls the gateway with bound parameters be
 
 ```mermaid
 flowchart LR
-    Archive --> Validation --> Features --> Evaluation --> Serving
+    Archive --> Validation --> Features --> Split
+    Split --> Development["Development folds"] --> Fitter --> Candidates
+    Split --> Holdout["Sealed final holdout"]
 ```
 
-The API and worker use PostgreSQL for tenant state, validation leases and events. The offline feature and split modules reuse the bounded archive parser. Extraction returns unit-labeled predictors and separate source metadata bound to the same ZIP digest and format. The split audit checks that lineage before producing or verifying hashed cycle assignments for downstream experiments. Frozen release testing and human-reviewed labels retain their original requirements. [Feature and split pipeline](features-and-splits.md) · [Product specification](../SPEC.md) · [Evaluation protocol](../ML_EVALUATION.md)
+The API and worker use PostgreSQL for tenant state, job leases and events. The feature job reopens the validated ZIP under a supervised child and stores its ordered unit-labeled predictors as Parquet. The split audit checks lineage and canonical native-cycle groups before saving assignment bytes. The worker verifies those bytes, records development-group exposure, and supplies only development predictors and labels to the fitter. Fits run outside database transactions. Job progress reflects completed fits, and publication commits candidate metadata, artifact pointers and the success event under the current lease. Release evaluation and human-reviewed labels retain their separate gates. [Development experiments](development-experiments.md) · [Evaluation protocol](../ML_EVALUATION.md)

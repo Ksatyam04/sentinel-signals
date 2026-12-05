@@ -18,6 +18,8 @@ S05 implements the offline `hydraulic-features-v1` extractor and a versioned spl
 
 Leakage reference: https://scikit-learn.org/stable/common_pitfalls.html
 
+S06 uses the existing tenant API and leased worker to run the first search. The split auditor can read validated source labels to stratify and verify the partition. The fitting child receives only development predictors, targets and fold IDs. Each logistic fit learns its scaler from that fold's training subset. Candidate artifacts are full-development refits linked to separately measured out-of-fold metrics. The job records distinct canonical development groups before starting the child and rejects development groups with a final reservation. It creates no release evaluation and leaves the split's holdout state sealed. [Development experiment workflow and evidence](docs/development-experiments.md)
+
 ## Release evaluation and consumed holdouts
 
 Candidate comparison, mistakes, feature ablations and threshold choices use development data. Freeze the chosen model/artifact/feature configuration, then run one final release evaluation under the stored protocol. The API must prevent duplicate confirmatory evaluation records for the same protocol and frozen release. A retry after a technical interruption resumes the same evaluation, not a new tuning opportunity.

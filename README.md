@@ -4,7 +4,7 @@ Local industrial sensor analysis with reproducible model evaluation and serving.
 
 ## Native Windows setup
 
-The AI-assisted reference implementation includes sign-in, asset registration, local archive uploads, PostgreSQL-backed validation, and a local API for bounded development experiments. [Validation workbench](docs/validation-workbench.md) · [Development experiments](docs/development-experiments.md)
+The AI-assisted reference implementation includes sign-in, asset registration, local archive validation, a development experiment API, and a browser workbench for frozen models, release evaluation and asset deployment history. [Validation workbench](docs/validation-workbench.md) · [Development experiments](docs/development-experiments.md) · [Model registry](docs/model-registry.md)
 
 Use Python 3.12, Node.js 24 LTS with npm, Git, and the configured PostgreSQL 17 `psql` executable on `PATH`. The browser checks use installed Google Chrome or the Chromium executable specified in `SENTINEL_TEST_BROWSER`. The database checks use the existing native service at `127.0.0.1:5433/sentinel_dev`.
 
@@ -40,11 +40,12 @@ python -m scripts.project verify
 | `doctor` | Checks tool versions, Git ignore status, and read-only connections with both configured PostgreSQL logins. |
 | `test` | Runs the Python command, archive-validation, feature and split tests, the Node health-client tests and the database-independent Chromium component tests. |
 | `smoke` | Sends a read-only query to the configured database using the ordinary runtime login. |
-| `migrate` | Applies shared core, domain DDL, and migrations 0002 and 0003 in order. On the provisioned development baseline, verifies both baseline hashes before adopting the schema. Reruns verify the migration ledger. |
+| `migrate` | Applies shared core, domain DDL, and migrations through 0004 in order. On the provisioned development baseline, verifies both baseline hashes before adopting the schema. Reruns verify the migration ledger. |
 | `db-test` | Applies and reruns migrations in a disposable schema in `sentinel_dev`, checks two synthetic tenants and three roles through the runtime login, then checks the installed privileges in `public` read-only. |
 | `validation-test` | Uses the built frontend, Chromium, native PostgreSQL, a disposable schema and a real worker. Requires port 8103 to be free. |
 | `experiment-test` | Uploads synthetic native cycles over local HTTP and verifies feature extraction, split lineage, real fits, artifact hashes, tenant access and a sealed holdout in a disposable schema. |
-| `verify` | Runs the native checks, frontend build, database authorization, development experiment and browser validation suites. Records exit codes and source hashes in ignored `logs/verify-*.json` files. |
+| `registry-test` | Uses a disposable schema, local HTTP and the real worker to check frozen releases, one-time exposure, concurrent promotion and rollback. Add `--browser` after building to exercise the registry in Chromium. |
+| `verify` | Runs the native checks, frontend build, database authorization, development experiments, registry and browser validation suites. Records exit codes and source hashes in ignored `logs/verify-*.json` files. |
 
 ## Validate a local archive
 
@@ -61,7 +62,7 @@ Declare the asset **Synthetic** and choose **Exchange ZIP** for the generated fi
 
 Run `python -m unittest backend.tests.test_archives -v` from the repository root with Python 3.12. The tests generate labeled synthetic exchange and matrix ZIPs and verify the parser and compatibility rules without a PostgreSQL connection or local configuration.
 
-The parser reads a staged local ZIP and returns the validated native channel schema and cycle metadata, or structured rejection findings. Both formats use 60-second cycles with the five required starting channels. Model compatibility also checks the exact feature extractor version and reports the physical-domain warning separately. Verified UCI import, release evaluation and serving are later milestones. [Archive format, fixtures and verification](docs/archive-validation.md)
+The parser reads a staged local ZIP and returns the validated native channel schema and cycle metadata, or structured rejection findings. Both formats use 60-second cycles with the five required starting channels. Model compatibility also checks the exact feature extractor version and reports the physical-domain warning separately. Verified UCI import and batch serving are later milestones. [Archive format, fixtures and verification](docs/archive-validation.md)
 
 ## Extract native-cycle features and audit a split
 
@@ -70,6 +71,10 @@ The offline Python pipeline reads an exchange or matrix ZIP through the native c
 ## Run a bounded development experiment
 
 Run `python -m scripts.project experiment-test` for the complete local HTTP workflow on generated data. With the API and worker running, an editor or owner can also submit feature extraction for a validated dataset, seal a split, and queue a dummy classifier, scaled logistic regression and small random forest through the tenant API. Read actual class support, fold metrics, mistakes and budgets after the worker finishes. PostgreSQL links each candidate to its private, checksummed model artifact. Use the API for this milestone. [API walkthrough, model and dataset cards](docs/development-experiments.md)
+
+## Review and activate a frozen model
+
+Open **Models** after a development experiment completes. An editor or owner can select and freeze a fitted version. An owner selects the evaluation split, declares external outcome exposure and may include up to three frozen baselines in the same bundle. Synthetic and user-declared sources use exploratory scope. Review the measured results, select an asset and supply a promotion reason. **Asset deployment history** shows the active release and lets an owner restore a retired release with its original evaluation. [Controls, scoring and verification](docs/model-registry.md)
 
 ## Project documentation
 

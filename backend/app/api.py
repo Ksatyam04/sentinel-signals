@@ -19,6 +19,8 @@ from backend.app.auth import Auth, authorize
 from backend.app.events import parse_cursor, read_events, stream
 from backend.app.experiment_config import ExperimentRequest, FeatureRequest, SplitRequest
 from backend.app.experiment_store import create_split, read_records, submit_experiment, submit_features
+from backend.app.registry_config import DeploymentRequest, EvaluationRequest, FreezeRequest, ReasonRequest, RollbackRequest
+from backend.app import registry_store
 from backend.app.store import Store
 from backend.app.validation_store import (
     MIB, Problem, cancel_validation, create_asset, fetch_one, fetch_page, not_found, stage_archive, submit_archive,
@@ -282,6 +284,68 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
     @tenant_api.get("/models/{model_id}")
     def model(request: Request, tenant_id: UUID, model_id: UUID):
         return read_development(request, tenant_id, "models", record=model_id)
+
+    @tenant_api.post("/models/{model_id}/freeze")
+    def freeze_model(request: Request, tenant_id: UUID, model_id: UUID, body: FreezeRequest):
+        with store.transaction() as conn:
+            actor = authorize(conn, request, tenant_id, "submit")
+            return registry_store.freeze(store, conn, tenant_id, actor["actor_id"], actor["key"], model_id,
+                                         body.expected_artifact_sha256)
+
+    @tenant_api.get("/models/{model_id}/evaluations")
+    def list_evaluations(request: Request, tenant_id: UUID, model_id: UUID,
+                         cursor: UUID | None = None, limit: PageSize = 25):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return registry_store.read_evaluations(conn, tenant_id, model=model_id, cursor=cursor, limit=limit)
+
+    @tenant_api.post("/models/{model_id}/evaluations", status_code=202)
+    def evaluate_model(request: Request, tenant_id: UUID, model_id: UUID, body: EvaluationRequest):
+        with store.transaction() as conn:
+            actor = authorize(conn, request, tenant_id, "evaluate")
+            return registry_store.schedule_evaluation(store, conn, tenant_id, actor["actor_id"], actor["key"],
+                                                      model_id, body.model_dump(mode="json"))
+
+    @tenant_api.get("/evaluations/{evaluation_id}")
+    def evaluation(request: Request, tenant_id: UUID, evaluation_id: UUID):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return registry_store.read_evaluations(conn, tenant_id, record=evaluation_id)
+
+    @tenant_api.post("/evaluations/{evaluation_id}/retry", status_code=202)
+    def retry_evaluation(request: Request, tenant_id: UUID, evaluation_id: UUID, body: ReasonRequest):
+        with store.transaction() as conn:
+            actor = authorize(conn, request, tenant_id, "evaluate")
+            return registry_store.retry_evaluation(conn, tenant_id, actor["actor_id"], actor["key"],
+                                                   evaluation_id, body.reason)
+
+    @tenant_api.post("/split-protocols/{split_protocol_id}/holdout/inspect")
+    def inspect_holdout(request: Request, tenant_id: UUID, split_protocol_id: UUID, body: ReasonRequest):
+        with store.transaction() as conn:
+            actor = authorize(conn, request, tenant_id, "evaluate")
+            return registry_store.inspect_holdout(store, conn, tenant_id, actor["actor_id"], actor["key"],
+                                                  split_protocol_id, body.reason)
+
+    @tenant_api.get("/assets/{asset_id}/deployments")
+    def deployment_history(request: Request, tenant_id: UUID, asset_id: UUID,
+                           cursor: UUID | None = None, limit: PageSize = 25):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return registry_store.deployments(conn, tenant_id, asset_id, cursor, limit)
+
+    @tenant_api.post("/assets/{asset_id}/deployments", status_code=201)
+    def promote(request: Request, tenant_id: UUID, asset_id: UUID, body: DeploymentRequest):
+        with store.transaction() as conn:
+            actor = authorize(conn, request, tenant_id, "promote")
+            return registry_store.activate(store, conn, tenant_id, actor["actor_id"], actor["key"], asset_id,
+                                           body.model_dump(mode="json"))
+
+    @tenant_api.post("/assets/{asset_id}/rollback", status_code=201)
+    def rollback(request: Request, tenant_id: UUID, asset_id: UUID, body: RollbackRequest):
+        with store.transaction() as conn:
+            actor = authorize(conn, request, tenant_id, "rollback")
+            return registry_store.activate(store, conn, tenant_id, actor["actor_id"], actor["key"], asset_id,
+                                           body.model_dump(mode="json"), rollback=True)
 
     @tenant_api.post("/jobs/{job_id}/cancel")
     def cancel(request: Request, tenant_id: UUID, job_id: UUID, body: CancelInput):

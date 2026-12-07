@@ -84,7 +84,7 @@ def test() -> int:
 
 
 def verify() -> int:
-    print("Running native runtime, tenant security, validation and development experiment verification.", flush=True)
+    print("Running native runtime, tenant security, validation, development and registry verification.", flush=True)
     runtime_report = doctor()
     stages = [
         ("python -m scripts.project doctor", 0),
@@ -94,13 +94,17 @@ def verify() -> int:
         ("python -m scripts.project db-test", run([sys.executable, "-m", "scripts.project", "db-test"])),
         ("python -m scripts.project experiment-test", run([sys.executable, "-m", "scripts.project", "experiment-test"])),
     ]
+    registry = [sys.executable, "-m", "scripts.project", "registry-test"]
+    if stages[2][1] == 0:
+        registry.append("--browser")
+    stages.append(("python -m scripts.project " + " ".join(registry[3:]), run(registry)))
     if stages[2][1] == 0:
         stages.append(("python -m scripts.project validation-test",
                        run([sys.executable, "-m", "scripts.project", "validation-test"])))
     commit = capture([executable("git"), "rev-parse", "HEAD"], "Could not identify the Git checkpoint.")
     timestamp = datetime.now(timezone.utc)
     manifest = {
-        "scope": "Native runtime, authorization, S04 browser validation and S06 development experiments",
+        "scope": "Native runtime, authorization, S04 browser validation, S06 experiments and S07 registry",
         "recorded_at": timestamp.isoformat(),
         "base_commit": commit,
         "platform": {"os": platform.system(), "architecture": platform.machine(), "logical_cpus": os.cpu_count()},
@@ -118,9 +122,16 @@ def verify() -> int:
                          "backend/app/development_worker.py", "backend/app/development_job.py",
                          "backend/app/development_fit.py", "backend/tests/experiment_integration.py")
         },
+        "registry_source_sha256": {
+            name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+            for name in ("backend/app/registry_config.py", "backend/app/registry_store.py",
+                         "backend/app/registry_worker.py", "backend/app/registry_scoring.py",
+                         "backend/tests/registry_integration.py", "frontend/src/model-registry.tsx",
+                         "frontend/tests/registry.integration.mjs")
+        },
         "checks": [{"command": command, "exit_code": code} for command, code in stages],
         "artifacts": ["dist/index.html", "dist/health.mjs"] if stages[2][1] == 0 else [],
-        "deferred": ["verified reference import", "final release evaluation"],
+        "deferred": ["verified reference import", "official-data release evidence"],
     }
     target = ROOT / "logs" / f"verify-{timestamp:%Y%m%dT%H%M%S.%fZ}.json"
     target.parent.mkdir(exist_ok=True)
@@ -139,14 +150,18 @@ def launch_application(command: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("doctor", "test", "smoke", "verify", "db-test", "validation-test",
-                                            "experiment-test",
+                                            "experiment-test", "registry-test",
                                             *APPLICATION_MODULES))
-    command = parser.parse_args().command
+    parser.add_argument("--browser", action="store_true", help="Also exercise the built registry in Chromium.")
+    args = parser.parse_args()
+    command = args.command
+    if args.browser and command != "registry-test":
+        parser.error("--browser requires registry-test")
     if sys.prefix == sys.base_prefix:
         relative = "Scripts/python.exe" if os.name == "nt" else "bin/python"
         interpreter = ROOT / ".venv" / relative
         if interpreter.is_file():
-            return run([str(interpreter), "-m", "scripts.project", command])
+            return run([str(interpreter), "-m", "scripts.project", *sys.argv[1:]])
     try:
         if command == "doctor":
             doctor()
@@ -163,10 +178,11 @@ def main() -> int:
             if not all(importlib.util.find_spec(module) for module in ("fastapi", "psycopg", "uvicorn")):
                 raise PrerequisiteError("Install backend/requirements.txt for the S04 integration check.")
             return run([sys.executable, "-m", "backend.tests.validation_integration"])
-        elif command == "experiment-test":
+        elif command in ("experiment-test", "registry-test"):
             if not all(importlib.util.find_spec(mod) for mod in ("pyarrow", "sklearn", "threadpoolctl")):
-                raise PrerequisiteError("Install backend/requirements.txt for the S06 integration check.")
-            return run([sys.executable, "-m", "backend.tests.experiment_integration"])
+                raise PrerequisiteError("Install backend/requirements.txt for model-workflow integration checks.")
+            module = "experiment_integration" if command == "experiment-test" else "registry_integration"
+            return run([sys.executable, "-m", f"backend.tests.{module}", *(["--browser"] if args.browser else [])])
         else:
             return launch_application(command)
     except PrerequisiteError as error:

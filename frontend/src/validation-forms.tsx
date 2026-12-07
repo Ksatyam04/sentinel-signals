@@ -11,7 +11,7 @@ export function ErrorMessage({ error }: { error: unknown }) {
   </p> : null;
 }
 
-function SubmissionForm({ title, label, children, submit }: {
+export function SubmissionForm({ title, label, children, submit }: {
   title: string;
   label: string;
   children: ReactNode;

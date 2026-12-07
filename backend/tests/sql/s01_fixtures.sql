@@ -34,8 +34,8 @@ BEGIN
         VALUES (tenant, tenant, 'fixture', 'Synthetic asset', tenant, 'synthetic_demo', owner_id);
         INSERT INTO stored_files(id, tenant_id, storage_key, sha256, mime_type, size_bytes, status, created_by)
         VALUES (tenant, tenant, 'fixtures/s01', repeat('0', 64), 'application/octet-stream', 0, 'available', owner_id);
-        INSERT INTO job_runs(id, tenant_id, kind, requested_by)
-        VALUES (tenant, tenant, 's01_fixture', owner_id);
+        INSERT INTO job_runs(id, tenant_id, kind, status, requested_by)
+        VALUES (tenant, tenant, 'release_evaluation', 'succeeded', owner_id);
         INSERT INTO job_attempts(tenant_id, job_id, attempt_no, lease_token, worker_id)
         VALUES (tenant, tenant, 1, gen_random_uuid(), 's01-fixture');
         INSERT INTO idempotency_records(tenant_id, principal_id, operation, key, request_hash,
@@ -64,11 +64,13 @@ BEGIN
         VALUES (tenant, tenant, tenant, tenant, tenant, '[]', '{}');
         INSERT INTO sentinel_models(id, tenant_id, experiment_id, profile_id, artifact_file_id, name, algorithm,
                                     artifact_sha256, extractor_version, required_channels, validation_scope,
-                                    model_card, development_metrics)
+                                    model_card, development_metrics, frozen_at, configuration_sha256)
         VALUES (tenant, tenant, tenant, tenant, tenant, 'S01 fixture metadata', 'dummy', repeat('0', 64),
-                'fixture', '[]', 'synthetic_only', '{}', '{}');
-        INSERT INTO sentinel_evaluations(id, tenant_id, model_id, split_protocol_id, job_id, scope, limitations)
-        VALUES (tenant, tenant, tenant, tenant, tenant, 'exploratory', 'S01 synthetic fixture metadata');
+                'fixture', '[]', 'synthetic_only', '{}', '{}', now(), repeat('0', 64));
+        INSERT INTO sentinel_evaluations(id, tenant_id, model_id, split_protocol_id, job_id, scope, limitations,
+                                         metrics, bundle_sha256)
+        VALUES (tenant, tenant, tenant, tenant, tenant, 'exploratory', 'S01 synthetic fixture metadata',
+                '{"catalog_fixture": true}', repeat('0', 64));
         INSERT INTO sentinel_evaluation_exposures(tenant_id, source_family_key, canonical_group_sha256, exposure_kind,
                                                   job_id, recorded_by, provenance)
         VALUES (tenant, 's01-fixture', repeat('0', 64), 'development', tenant, owner_id, '{}');

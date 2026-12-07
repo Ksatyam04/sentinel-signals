@@ -64,6 +64,7 @@ type WorkbenchProps =
     uploadForm: ReactNode;
     datasetDetail: ReactNode;
     cancelForm: ReactNode;
+    registry: ReactNode;
   };
 
 function Brand() {
@@ -281,7 +282,7 @@ export function Workbench(props: WorkbenchProps) {
             <Route path="/datasets/:datasetId" element={live?.datasetDetail ?? placeholder('Open a dataset to inspect its validation report.')} />
             <Route path="/datasets/cycles/:cycleId" element={<CycleDetail source={source} />} />
             <Route path="/experiments" element={placeholder('Experiment results will appear after a development run completes.')} />
-            <Route path="/models" element={placeholder('Frozen versions and their evaluation status will appear here.')} />
+            <Route path="/models" element={live?.registry ?? placeholder('Sign in to inspect the model registry.')} />
             <Route path="/review" element={placeholder('Predictions awaiting review and submitted human annotations will appear here.')} />
             <Route path="/monitoring" element={placeholder('Batch measurements will appear after processing. Performance requires accepted human labels.')} />
             <Route path="/jobs" element={<ReadPanel state={source?.jobs ?? disconnected}>{jobs => <JobList jobs={jobs} />}</ReadPanel>} />

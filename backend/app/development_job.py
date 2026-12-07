@@ -36,6 +36,10 @@ def main():
             from backend.app.development_fit import run
             run(plan, workspace)
             return 0
+        if kind == "release_evaluation":
+            from backend.app.registry_scoring import score_bundle
+            score_bundle(plan, workspace)
+            return 0
     except (ValueError, FloatingPointError):
         return 3
     except Exception:

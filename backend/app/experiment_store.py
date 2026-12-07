@@ -41,7 +41,9 @@ EXPERIMENT = """
 MODEL = """
     SELECT id, name, algorithm, profile_id, artifact_sha256, extractor_version, required_channels,
            validation_scope, NULLIF(development_metrics, '{}'::jsonb) AS development_metrics,
-           frozen_at, archived_at
+           model_card->'lineage'->>'source_sha256' AS training_source_sha256,
+           model_card->'lineage'->>'split_sha256' AS training_split_sha256,
+           configuration_sha256, frozen_at, archived_at
     FROM sentinel_models
 """
 RELATIONS = {"feature-sets": FEATURE, "split-protocols": SPLIT, "experiments": EXPERIMENT, "models": MODEL}
@@ -127,11 +129,11 @@ def feature_spec(conn, tenant, feature_id, job):
     return row
 
 
-def enqueue(conn, tenant, actor, job, kind, dataset, record):
+def enqueue(conn, tenant, actor, job, kind, dataset, record, *, extra_payload=None):
     conn.execute("""
         INSERT INTO job_runs(id, tenant_id, kind, payload, progress_detail, requested_by)
         VALUES (%s, %s, %s, %s, %s, %s)
-    """, (job, tenant, kind, Jsonb({"dataset_id": str(dataset), "resource_id": str(record)}),
+    """, (job, tenant, kind, Jsonb({"dataset_id": str(dataset), "resource_id": str(record), **(extra_payload or {})}),
           Jsonb({"stage": "Awaiting worker"}), actor))
     job_event(conn, tenant, job, dataset, "queued")
 

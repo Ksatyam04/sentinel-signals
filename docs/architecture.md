@@ -8,7 +8,7 @@ The same-origin health client builds to `dist/health.mjs`. Vite proxies `/health
 
 ## PostgreSQL migrations
 
-`python -m scripts.project migrate` runs one transaction on the configured local database under the migration login. An advisory lock serializes migrations within the target schema. On an empty schema the command applies shared core, domain DDL, authorization migration 0002 and validation migration 0003 in sequence. It checks the provisioner's shared and domain hashes before adopting an existing baseline. A project-owned ledger tracks all four source hashes. The integration suites create uniquely named schemas inside `sentinel_dev`, grant runtime usage, load synthetic fixtures and remove the schemas when the checks finish. [Shared core](../shared/core.sql) · [Domain schema](../schema.sql) · [Migration 0002](../migrations/0002_tenant_authorization.sql) · [Migration 0003](../migrations/0003_validation_workbench.sql)
+`python -m scripts.project migrate` runs one transaction on the configured local database under the migration login. An advisory lock serializes migrations within the target schema. On an empty schema the command applies shared core, domain DDL, authorization migration 0002, validation migration 0003 and registry migration 0004 in sequence. It checks the provisioner's shared and domain hashes before adopting an existing baseline. A project-owned ledger tracks the five source hashes. The integration suites create uniquely named schemas inside `sentinel_dev`, grant runtime usage, load synthetic fixtures and remove the schemas when the checks finish. [Migration 0004](../migrations/0004_frozen_registry.sql)
 
 ## Authorization
 
@@ -20,7 +20,7 @@ The schema owner exposes `sentinel_authorize(session_digest, requested_tenant, o
 | Keyed workflow writes and separate annotation review | Editor | CSRF digest and Idempotency-Key |
 | Release evaluation, promotion, rollback and configuration | Owner | CSRF digest and Idempotency-Key |
 
-Route code selects the capability and calls the gateway with bound parameters before reading a resource or checking for an idempotent replay. The implemented validation mutations use `submit`. The gateway provides separate capabilities for later review, evaluation, registry and configuration routes. The caller keeps authorization and the resource query in one transaction and derives actor IDs from the returned identity. Migration 0003 provides narrowly scoped sign-in and session functions. The HTTP service handles exact loopback origins, cookies, CSRF and idempotency payload matching. The trusted local worker assigns its own transaction-local tenant scope. PostgreSQL custom settings are writable by the ordinary runtime login, so that login is reserved for server-owned, parameterized SQL.
+Route code selects the capability and calls the gateway with bound parameters before reading a resource or checking for an idempotent replay. Validation and freeze use `submit`. Release evaluation, promotion and rollback use separate owner capabilities. The caller keeps authorization and the resource query in one transaction and derives actor IDs from the returned identity. Migration 0003 provides narrowly scoped sign-in and session functions. The HTTP service handles exact loopback origins, cookies, CSRF and idempotency payload matching. The trusted local worker assigns its own transaction-local tenant scope. PostgreSQL custom settings are writable by the ordinary runtime login, so that login is reserved for server-owned, parameterized SQL.
 
 ## Offline archive validation
 
@@ -33,8 +33,11 @@ Route code selects the capability and calls the gateway with bound parameters be
 ```mermaid
 flowchart LR
     Archive --> Validation --> Features --> Split
-    Split --> Development["Development folds"] --> Fitter --> Candidates
-    Split --> Holdout["Sealed final holdout"]
+    Split --> Development["Development folds"] --> Fitter --> Candidates --> Freeze["Frozen model"]
+    Split --> Holdout["Sealed final holdout"] --> Evaluate["Release evaluation"]
+    Freeze --> Evaluate --> Registry["Asset deployments"]
 ```
 
 The API and worker use PostgreSQL for tenant state, job leases and events. The feature job reopens the validated ZIP under a supervised child and stores its ordered unit-labeled predictors as Parquet. The split audit checks lineage and canonical native-cycle groups before saving assignment bytes. The worker verifies those bytes, records development-group exposure, and supplies only development predictors and labels to the fitter. Fits run outside database transactions. Job progress reflects completed fits, and publication commits candidate metadata, artifact pointers and the success event under the current lease. Release evaluation and human-reviewed labels retain their separate gates. [Development experiments](development-experiments.md) · [Evaluation protocol](../ML_EVALUATION.md)
+
+The release API binds a checksummed job bundle to a frozen model, evaluation source, feature set and split. Canonical group locks and the exposure ledger keep development, inspection and final reservations consistent across copies. The supervised scorer reads fitted numeric state and publishes measured results under the current lease. The tenant event lock serializes activation changes, and a partial unique index enforces one active row per asset. Rollback appends a new activation with the historical model and evaluation. [Registry transactions](model-registry.md)

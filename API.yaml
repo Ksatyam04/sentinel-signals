@@ -520,6 +520,33 @@ paths:
             schema:
               $ref: '#/components/schemas/FreezeRequest'
   /api/v1/tenants/{tenant_id}/models/{model_id}/evaluations:
+    get:
+      operationId: listModelEvaluations
+      summary: List scoped release evaluations for one model
+      description: Minimum role is viewer.
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ModelId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated private evaluation records
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Evaluation'
+                  next_cursor:
+                    type: [string, 'null']
+                    format: uuid
+        default:
+          $ref: '#/components/responses/ProblemResponse'
     post:
       operationId: evaluateModel
       summary: Schedule a permitted release evaluation
@@ -527,8 +554,9 @@ paths:
         Freeze selected model and any compatible predeclared baselines into one job bundle. Serialize canonical group
         keys and check sentinel_evaluation_exposures across datasets/protocols before atomically reserving all final
         groups with the job. Any prior development/inspection/final or known/uncertain external selection exposure
-        rejects confirmatory scope with 409; explicit exploratory evaluation remains permitted. Only the same logical
-        job and bundle hash may resume.'
+        rejects confirmatory scope with 409; explicit exploratory evaluation remains permitted. Confirmatory evaluation
+        requires verified reference provenance and all three classes on distinct native groups. Exploratory submission
+        records inspection exposure and consumes the split. Only the same logical job and bundle hash may resume.'
       parameters:
       - $ref: '#/components/parameters/TenantId'
       - $ref: '#/components/parameters/ModelId'
@@ -565,6 +593,76 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Evaluation'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/evaluations/{evaluation_id}/retry:
+    post:
+      operationId: retryEvaluation
+      summary: Retry the same failed release evaluation within its attempt budget
+      description: Minimum role is owner. The evaluation ID, job ID, frozen bundle and reservations are reused.
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/EvaluationId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegistryReason'
+      responses:
+        '202':
+          description: Original logical job requeued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/split-protocols/{split_protocol_id}/holdout/inspect:
+    post:
+      operationId: inspectHoldout
+      summary: Inspect source labels after recording canonical exposure
+      description: Minimum role is owner. This audited action consumes the split for fresh confirmatory use. Pending
+        confirmatory reservations prevent inspection of overlapping groups while the job is queued, running, or
+        failed with attempts remaining. Exploratory scoring observes the same gate.
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/SplitProtocolId'
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegistryReason'
+      responses:
+        '200':
+          description: Private source outcomes after recording inspection
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [split_protocol_id, holdout_state, labels]
+                properties:
+                  split_protocol_id:
+                    type: string
+                    format: uuid
+                  holdout_state:
+                    const: consumed
+                  labels:
+                    type: array
+                    items:
+                      type: object
+                      required: [cycle_key, label]
+                      properties:
+                        cycle_key:
+                          type: string
+                        label:
+                          type: integer
+                          enum: [0, 1, 2]
         default:
           $ref: '#/components/responses/ProblemResponse'
   /api/v1/tenants/{tenant_id}/assets/{asset_id}/deployments:
@@ -1210,6 +1308,13 @@ components:
         format: uuid
     FeatureSetId:
       name: feature_set_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    SplitProtocolId:
+      name: split_protocol_id
       in: path
       required: true
       schema:
@@ -2252,6 +2357,15 @@ components:
         artifact_sha256:
           type: string
           maxLength: 64
+        configuration_sha256:
+          type: [string, 'null']
+          pattern: ^[0-9a-f]{64}$
+        training_source_sha256:
+          type: [string, 'null']
+          pattern: ^[0-9a-f]{64}$
+        training_split_sha256:
+          type: [string, 'null']
+          pattern: ^[0-9a-f]{64}$
         extractor_version:
           type: string
           maxLength: 80
@@ -2289,6 +2403,9 @@ components:
       - algorithm
       - profile_id
       - artifact_sha256
+      - configuration_sha256
+      - training_source_sha256
+      - training_split_sha256
       - extractor_version
       - required_channels
       - validation_scope
@@ -2301,7 +2418,7 @@ components:
       properties:
         expected_artifact_sha256:
           type: string
-          maxLength: 64
+          pattern: ^[0-9a-f]{64}$
       required:
       - expected_artifact_sha256
     EvaluationRequest:
@@ -2357,6 +2474,17 @@ components:
           enum:
           - confirmatory
           - exploratory
+        job_status:
+          type: string
+          enum: [queued, running, succeeded, failed, cancelled, dead_letter]
+        can_retry:
+          type: boolean
+          description: Whether this failed logical job has attempts remaining. Retry requires an owner.
+        warning:
+          type: [string, 'null']
+        runtime:
+          type: [object, 'null']
+          description: Measured scoring resources, hardware, source hash and package versions after successful evaluation.
         metrics:
           anyOf:
           - $ref: '#/components/schemas/Metrics'
@@ -2395,6 +2523,10 @@ components:
       - split_protocol_id
       - job_id
       - scope
+      - job_status
+      - can_retry
+      - warning
+      - runtime
       - metrics
       - limitations
       - evaluation_bundle_sha256
@@ -2439,6 +2571,19 @@ components:
           - type: string
             format: uuid
           - type: 'null'
+          description: The active deployment superseded by this activation.
+        rollback_target_id:
+          type: [string, 'null']
+          format: uuid
+          description: Historical release restored by a rollback.
+        evaluation_scope:
+          type: string
+          enum: [confirmatory, exploratory]
+        warning:
+          type: [string, 'null']
+        activated_by:
+          type: string
+          format: uuid
         reason:
           type: string
           maxLength: 2000
@@ -2456,6 +2601,10 @@ components:
       - model_id
       - evaluation_id
       - previous_deployment_id
+      - rollback_target_id
+      - evaluation_scope
+      - warning
+      - activated_by
       - reason
       - activated_at
       - retired_at
@@ -2473,6 +2622,15 @@ components:
       required:
       - previous_deployment_id
       - reason
+    RegistryReason:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 2000
     CompatibilityRequest:
       type: object
       additionalProperties: false

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from http.cookiejar import CookieJar
 import json
+import os
 from pathlib import Path
 from random import Random
 import socket
@@ -84,9 +85,11 @@ class Client:
 
 
 @contextmanager
-def serve(store):
+def serve(store, port=0):
     with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
+        if os.name == "nt":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        listener.bind(("127.0.0.1", port))
         url = f"http://127.0.0.1:{listener.getsockname()[1]}"
         server = local_server(build_app(store))
         thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
@@ -99,13 +102,13 @@ def serve(store):
             thread.join(10)
 
 
-def upload(client, tenant, profile, path):
+def upload(client, tenant, profile, path, tag="s06"):
     base = f"/api/v1/tenants/{tenant}"
-    asset = client.call(f"{base}/assets", 201, key="s06-create-asset", payload={
-        "identifier": "s06-synthetic-rig", "name": "Synthetic S06 rig", "profile_id": profile,
+    asset = client.call(f"{base}/assets", 201, key=f"{tag}-create-asset", payload={
+        "identifier": f"{tag}-synthetic-rig", "name": f"Synthetic {tag.upper()} rig", "profile_id": profile,
         "provenance": "synthetic_demo",
     })
-    fields = {"asset_id": asset["id"], "profile_id": profile, "name": "Generated S06 cycles", "format": MATRIX_FORMAT}
+    fields = {"asset_id": asset["id"], "profile_id": profile, "name": f"Generated {tag.upper()} cycles", "format": MATRIX_FORMAT}
     boundary = uuid4().hex
     form = b"".join(
         f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
@@ -114,7 +117,7 @@ def upload(client, tenant, profile, path):
     form += (f'--{boundary}\r\nContent-Disposition: form-data; name="archive"; filename="fixture.zip"\r\n'
              f'Content-Type: application/zip\r\n\r\n'.encode() + path.read_bytes()
              + f"\r\n--{boundary}--\r\n".encode())
-    return client.call(f"{base}/datasets", 202, key="s06-upload-zip", payload=form,
+    return client.call(f"{base}/datasets", 202, key=f"{tag}-upload-zip", payload=form,
                        content_type=f"multipart/form-data; boundary={boundary}")
 
 

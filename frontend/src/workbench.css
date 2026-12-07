@@ -156,6 +156,16 @@ h3 { font-size: 1rem; }
 .workflow-form button { justify-self: start; }
 .workflow-form .form-note { grid-column: 1 / -1; grid-row: auto; font-size: .875rem; }
 .workflow-form [role="alert"] { margin-top: 12px; }
+.registry { display: grid; gap: 16px; }
+.registry > .panel, .registry > .workflow-form { margin-block: 0; }
+.registry-picker { display: grid; gap: 6px; width: min(100%, 460px); margin-block: 12px; }
+.registry-picker select { width: 100%; min-width: 0; }
+.registry-hashes { overflow-wrap: anywhere; }
+.registry-entry { border-top: 1px solid var(--divider); margin-top: 16px; padding-top: 16px; }
+.registry-entry h3 { margin: 0; }
+.registry-metrics > div { display: grid; gap: 16px; margin-block: 12px; }
+.registry-metrics :is(th, td) { padding-inline: 6px; }
+.registry-class-scores thead :nth-child(3) { width: 24%; }
 .native-channels { margin-top: 16px; border: 1px solid var(--border); border-radius: 6px; }
 .native-channels summary, .native-channels p { padding: 8px 12px; }
 .native-channels summary { font-weight: 650; }

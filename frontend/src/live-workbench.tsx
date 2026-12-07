@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation, useMatch } from 'react-router-dom';
+import { Link, useLocation, useMatch, useSearchParams } from 'react-router-dom';
 import { JobBadge, JobProgress } from './job-progress';
+import { ModelRegistry } from './model-registry';
+import type { Deployment, Evaluation, RegistryModel, RegistrySplit } from './model-registry';
 import { ReadPanel } from './read-state';
 import { api, ApiError, mutate, records } from './validation-api';
 import type { Asset, Cycle, Dataset, Identity, Membership, Profile } from './validation-api';
@@ -87,7 +89,7 @@ function useEvents(base: string, refresh: () => void) {
           restart = window.setTimeout(connect, 5000);
         }
       };
-      for (const event of ['asset.created', 'job.updated', 'resync_required']) {
+      for (const event of ['asset.created', 'job.updated', 'registry.updated', 'resync_required']) {
         stream.addEventListener(event, refresh);
       }
     }
@@ -168,6 +170,7 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
   const assetId = useMatch('/assets/:assetId')?.params.assetId;
   const jobId = useMatch('/jobs/:jobId')?.params.jobId;
   const listRoute = pathname.replace(/\/$/, '').toLowerCase();
+  const [registryQuery, setRegistryQuery] = useSearchParams();
   const base = `/api/v1/tenants/${membership.tenant_id}`;
   const canWrite = membership.role !== 'viewer';
   const [revision, setRevision] = useState(0);
@@ -177,7 +180,21 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
   const needsAssets = ['', '/assets', '/datasets'].includes(listRoute);
   const profiles = useRead<Profile[]>(needsAssets || assetId ? `${base}/profiles` : null, revision, onExpired, records);
   const assets = useRead<Asset[]>(needsAssets ? `${base}/assets` : null, revision, onExpired, records);
-  const datasets = useRead<Dataset[]>(listRoute === '/datasets' ? `${base}/datasets` : null, revision, onExpired, records);
+  const registryOpen = listRoute === '/models';
+  const registryAssets = useRead<Asset[]>(registryOpen ? `${base}/assets` : null, revision, onExpired, records);
+  const registryModels = useRead<RegistryModel[]>(registryOpen ? `${base}/models` : null, revision, onExpired, records);
+  const versions = available(registryModels) ?? [];
+  const equipment = available(registryAssets) ?? [];
+  const registryModel = versions.find(model => model.id === registryQuery.get('model')) ?? versions[0];
+  const registryAsset = equipment.find(asset => asset.id === registryQuery.get('asset')) ?? equipment[0];
+  const registrySplits = useRead<RegistrySplit[]>(registryOpen && membership.role === 'owner' && registryModel?.configuration_sha256
+    ? `${base}/split-protocols` : null, revision, onExpired, records);
+  const evaluations = useRead<Evaluation[]>(registryOpen && registryModel
+    ? `${base}/models/${registryModel.id}/evaluations` : null, revision, onExpired, records);
+  const deployments = useRead<Deployment[]>(registryOpen && registryAsset
+    ? `${base}/assets/${registryAsset.id}/deployments` : null, revision, onExpired, records);
+  const datasets = useRead<Dataset[]>(listRoute === '/datasets' || registryOpen
+    ? `${base}/datasets` : null, revision, onExpired, records);
   const jobs = useRead<Job[]>(listRoute === '/jobs' ? `${base}/jobs` : null, revision, onExpired, records);
   const asset = useRead<Asset>(assetId ? `${base}/assets/${encodeURIComponent(assetId)}` : null, revision, onExpired, record);
   const datasetPath = datasetId ? `${base}/datasets/${encodeURIComponent(datasetId)}` : null;
@@ -214,6 +231,14 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
     uploadForm={canWrite && knownProfiles && knownAssets &&
       <UploadArchive base={base} profiles={knownProfiles} assets={knownAssets} refresh={refresh} />}
     datasetDetail={<DatasetDetails state={dataset} cycles={cycles} job={job} />}
+    registry={<ModelRegistry key={`${base}/${registryModel?.id}/${registryAsset?.id}`} base={base}
+      role={membership.role} models={registryModels} model={registryModel} assets={registryAssets} asset={registryAsset}
+      datasets={available(datasets) ?? []} splits={registrySplits} evaluations={evaluations} history={deployments}
+      select={(field, value) => setRegistryQuery(previous => {
+        const next = new URLSearchParams(previous);
+        next.set(field, value);
+        return next;
+      })} refresh={refresh} />}
     cancelForm={canWrite && jobId && available(job)?.kind === 'validate_dataset' && !available(job)?.cancel_requested &&
       ['queued', 'running'].includes(available(job)?.status ?? '') &&
       <CancelValidation key={jobId} path={`${base}/jobs/${encodeURIComponent(jobId)}/cancel`} refresh={refresh} />} />;

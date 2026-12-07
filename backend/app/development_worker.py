@@ -13,18 +13,20 @@ from psycopg.types.json import Jsonb
 
 from backend.app.compatibility import CHANNEL_BY_ID
 from backend.app.experiment_artifacts import finalize, read_json, write_json
-from backend.app.experiment_config import EXPERIMENT_KIND, FEATURE_KIND
+from backend.app.experiment_config import EVALUATION_KIND, EXPERIMENT_KIND, FEATURE_KIND
 from backend.app.experiment_store import (
     check_lineage, dataset_input, feature_input, feature_spec, label_source, split_input,
 )
 from backend.app.features import FEATURE_PROFILES
+from backend.app.registry_store import SOURCE_FAMILY, lock_exposure_groups
 from backend.app.store import job_event, tenant_lock
 from backend.app.validation_store import MIB, Problem
 from backend.app.worker import HEARTBEAT_SECONDS, LEASE_SECONDS, finish_attempt, scope
 from scripts.runtime import ROOT
 
-KINDS = (FEATURE_KIND, EXPERIMENT_KIND)
-SOURCE_FAMILY = "hydraulic-cycle-v1/anchors-v1"
+KINDS = (FEATURE_KIND, EXPERIMENT_KIND, EVALUATION_KIND)
+RUN_STAGES = {FEATURE_KIND: "Extracting native features", EXPERIMENT_KIND: "Fitting development candidates",
+              EVALUATION_KIND: "Scoring frozen holdout bundle"}
 
 
 @dataclass(frozen=True)
@@ -43,8 +45,9 @@ class ChildNotReaped(RuntimeError):
 
 
 def transition(conn, lease, status, *, completed=0, total=None, error=None, result=None):
-    stages = {"succeeded": "Development work complete", "failed": "Development work failed",
-              "cancelled": "Development work cancelled", "dead_letter": "Development lease expired"}
+    action = "Release evaluation" if lease.kind == EVALUATION_KIND else "Development work"
+    stages = {"succeeded": f"{action} complete", "failed": f"{action} failed",
+              "cancelled": f"{action} cancelled", "dead_letter": f"{action} lease expired"}
     detail = {"stage": stages[status], "completed_items": completed, "total_items": total}
     conn.execute("""
         UPDATE job_runs SET status = %s, progress = %s, progress_detail = %s, error_code = %s,
@@ -103,7 +106,7 @@ def lock_job(conn, lease):
 
 
 def heartbeat(store, lease, completed, total):
-    stage = "Extracting native features" if lease.kind == FEATURE_KIND else "Fitting development candidates"
+    stage = RUN_STAGES[lease.kind]
     detail = {"stage": stage, "completed_items": completed, "total_items": total}
     with store.transaction() as conn:
         scope(conn, lease.tenant)
@@ -122,13 +125,6 @@ def heartbeat(store, lease, completed, total):
         if changed:
             job_event(conn, lease.tenant, lease.job, lease.dataset, "running")
         return True
-
-
-def lock_exposure_groups(conn, tenant, family, groups):
-    # Release reservations must use this same family, sorted key order and lock namespace.
-    for group in sorted(groups):
-        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                     (f"sentinel-exposure:{tenant}:{family}:{group}",))
 
 
 def record_development(store, lease, split_id, groups, provenance):
@@ -223,8 +219,9 @@ def supervise(store, lease, workspace, deadline, total, threads):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PG")}
     env.update(OPENBLAS_NUM_THREADS=str(threads), OMP_NUM_THREADS=str(threads),
                MKL_NUM_THREADS=str(threads), BLIS_NUM_THREADS=str(threads))
+    timeout = "EVALUATION_TIMEOUT" if lease.kind == EVALUATION_KIND else "DEVELOPMENT_TIMEOUT"
     if monotonic() >= deadline:
-        return "DEVELOPMENT_TIMEOUT"
+        return timeout
     if not heartbeat(store, lease, 0, total):
         return "LEASE_INTERRUPTED"
     process = subprocess.Popen(
@@ -235,21 +232,21 @@ def supervise(store, lease, workspace, deadline, total, threads):
         while True:
             remaining = deadline - monotonic()
             if remaining <= 0:
-                return "DEVELOPMENT_TIMEOUT"
+                return timeout
             try:
                 code = process.wait(timeout=min(remaining, HEARTBEAT_SECONDS))
             except subprocess.TimeoutExpired:
                 if monotonic() >= deadline:
-                    return "DEVELOPMENT_TIMEOUT"
+                    return timeout
                 completed = min(total, sum(1 for _ in workspace.glob("step-*")))
                 if not heartbeat(store, lease, completed, total):
                     return "LEASE_INTERRUPTED"
             else:
                 if monotonic() > deadline:
-                    return "DEVELOPMENT_TIMEOUT"
-                return {0: None, 2: "SOURCE_HASH_MISMATCH", 3: "DEVELOPMENT_INPUT_INVALID"}.get(
-                    code, "DEVELOPMENT_PROCESS_FAILED",
-                )
+                    return timeout
+                prefix = "EVALUATION" if lease.kind == EVALUATION_KIND else "DEVELOPMENT"
+                return {0: None, 2: "SOURCE_HASH_MISMATCH", 3: f"{prefix}_INPUT_INVALID"}.get(
+                    code, f"{prefix}_PROCESS_FAILED")
     finally:
         if process.poll() is None:
             try:
@@ -340,6 +337,9 @@ def save_experiment(conn, lease, dataset, split, report, artifacts):
 
 
 def run_job(store, lease):
+    if lease.kind == EVALUATION_KIND:
+        from backend.app.registry_worker import run_evaluation
+        return run_evaluation(store, lease)
     started = monotonic()
     try:
         dataset, feature, experiment, split, source = prepare(store, lease)

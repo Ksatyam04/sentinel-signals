@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
-from backend.app.experiment_config import EXPERIMENT_KIND, FEATURE_KIND
+from backend.app.experiment_config import EVALUATION_KIND, EXPERIMENT_KIND, FEATURE_KIND
 from backend.app.store import Store, VALIDATION_KIND, emit, job_event, tenant_lock
 
 MIB = 1024 * 1024
@@ -46,7 +46,7 @@ JOB = """
     FROM job_runs
 """
 CYCLE = """
-    SELECT id, dataset_id, source_cycle_key, validation_status, reference_target
+    SELECT id, dataset_id, source_cycle_key, validation_status, NULL::smallint AS reference_target
     FROM sentinel_cycles
 """
 RELATIONS = {
@@ -252,7 +252,7 @@ def cancel_validation(conn, tenant, actor, key, job_id, reason) -> dict:
         WHERE j.tenant_id = %s AND j.id = %s AND j.kind = ANY(%s)
           AND (j.kind <> %s OR d.id IS NOT NULL)
         FOR UPDATE OF j
-    """, (tenant, job_id, [VALIDATION_KIND, FEATURE_KIND, EXPERIMENT_KIND], VALIDATION_KIND)).fetchone()
+    """, (tenant, job_id, [VALIDATION_KIND, FEATURE_KIND, EXPERIMENT_KIND, EVALUATION_KIND], VALIDATION_KIND)).fetchone()
     if row is None:
         raise not_found()
     if row["status"] in ("queued", "running") and row["cancel_requested_at"] is None:

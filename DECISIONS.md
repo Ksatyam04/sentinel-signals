@@ -35,3 +35,7 @@ The supervised child receives a private projection prepared after the split audi
 ## Tie review and deployment to an immutable release
 
 A release evaluation reserves canonical holdout groups in the transaction that queues the bundle. Retrying reuses the frozen request and preserves its reservations. Sealing access during a retryable failure closes the interval where inspection could expose the same outcomes before the worker resumes. An asset activation records the original evaluation ID. Promotion and rollback append a new activation and retire the current row in one transaction, preserving the original model, evaluation and owner decisions. [Model registry](docs/model-registry.md)
+
+## S08 pins inference to an activation and persists replay publication
+
+The submission transaction pins the current activation so a later promotion cannot mix models within one batch. Each paced publication commits the prediction, progress and job event together. Final publication also records job success under the same lease in the same transaction. A replacement worker resumes the committed source-key prefix and honors the interval measured from the last application publication. Model explanations persist with their prediction so refresh, reconnect and promotion preserve their association. [Serving design](docs/local-inference.md)

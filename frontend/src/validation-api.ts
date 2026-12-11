@@ -11,7 +11,7 @@ export interface Identity {
   memberships: Membership[];
 }
 
-interface Channel {
+export interface Channel {
   sensor_id: string;
   sample_rate_hz: number;
   unit: string;
@@ -34,9 +34,10 @@ export interface Asset {
   profile_id: string;
   provenance: Provenance;
   archived_at: string | null;
+  active_model_id: string | null;
 }
 
-interface Finding {
+export interface Finding {
   code: string;
   message: string;
   severity: 'warning' | 'error';
@@ -45,6 +46,7 @@ interface Finding {
 }
 
 export interface Dataset extends DatasetRow {
+  asset_id: string;
   source_sha256: string;
   validation_job_id: string | null;
   native_schema: {

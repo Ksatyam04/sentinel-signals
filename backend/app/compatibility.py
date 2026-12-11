@@ -70,7 +70,8 @@ def hydraulic_findings(schema: SensorSchema, required_sensor_ids: tuple[str, ...
     for channel in schema.channels:
         sensor_id = channel.sensor_id
         if sensor_id not in CHANNEL_BY_ID:
-            findings.append(Finding("UNKNOWN_CHANNEL", "The channel is not part of hydraulic-cycle-v1."))
+            findings.append(Finding("UNKNOWN_CHANNEL", "The channel is not part of hydraulic-cycle-v1.",
+                                    sensor_id=sensor_id))
             continue
         if sensor_id in observed:
             findings.append(Finding("DUPLICATE_CHANNEL", "The channel occurs more than once.", sensor_id=sensor_id))

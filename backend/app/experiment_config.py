@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 FEATURE_KIND = "extract_features"
 EXPERIMENT_KIND = "development_experiment"
 EVALUATION_KIND = "release_evaluation"
+INFERENCE_KIND = "inference_batch"
 
 
 class Input(BaseModel):

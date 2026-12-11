@@ -66,7 +66,7 @@ def read_records(conn, tenant, relation, *, record=None, cursor=None, limit=25, 
 
 def dataset_input(conn, tenant, dataset):
     row = conn.execute("""
-        SELECT d.id, d.file_id, d.profile_id, d.source_sha256, d.format, d.manifest, d.provenance, d.status,
+        SELECT d.id, d.asset_id, d.file_id, d.profile_id, d.source_sha256, d.format, d.manifest, d.provenance, d.status,
                f.sha256 AS file_sha256, f.status AS file_status,
                COALESCE(s.max_upload_mb, 100) AS max_archive,
                COALESCE(s.max_expanded_mb, 2048) AS max_expanded,

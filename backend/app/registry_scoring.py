@@ -42,14 +42,17 @@ def tree_state(tree, width, depth):
     return left, right, feature, leaf, threshold, classes / mass
 
 
-def build_scorer(model, predictors):
+def build_class_outputs(model, predictors):
     if model["classes"] != list(CLASSES) or model["lineage"]["predictors"] != predictors:
         raise ValueError("Frozen model predictors or classes do not match.")
     state, config = model["state"], model["configuration"]
     width, class_count = len(predictors), len(CLASSES)
     if config["algorithm"] == "dummy":
         prior = numeric(state["class_prior"], (class_count,))
-        return lambda x: np.full(len(x), CLASSES[int(np.argmax(prior))])
+        if np.any(prior < 0) or not np.isclose(prior.sum(), 1):
+            raise ValueError("Invalid class prior.")
+        votes = np.eye(class_count)[int(np.argmax(prior))]
+        return lambda x: np.broadcast_to(votes, (len(x), class_count))
     if config["algorithm"] == "logistic_regression":
         mean = numeric(state["mean"], (width,))
         scale = numeric(state["scale"], (width,))
@@ -57,7 +60,7 @@ def build_scorer(model, predictors):
         intercept = numeric(state["intercepts"], (class_count,))
         if np.any(scale <= 0):
             raise ValueError("Frozen scaler must have positive scales.")
-        return lambda x: np.argmax(((x - mean) / scale) @ coef.T + intercept, axis=1)
+        return lambda x: ((x - mean) / scale) @ coef.T + intercept
     if config["algorithm"] != "random_forest":
         raise ValueError("Unsupported frozen estimator.")
     count, depth = config["n_estimators"], config["max_depth"]
@@ -79,9 +82,14 @@ def build_scorer(model, predictors):
             if not leaf[node].all():
                 raise ValueError("Tree traversal exceeded the frozen depth.")
             votes += probabilities[node]
-        return np.argmax(votes, axis=1)
+        return votes / count
 
     return predict
+
+
+def build_scorer(model, predictors):
+    outputs = build_class_outputs(model, predictors)
+    return lambda x: np.argmax(outputs(x), axis=1)
 
 
 def score_bundle(input_path, workspace):

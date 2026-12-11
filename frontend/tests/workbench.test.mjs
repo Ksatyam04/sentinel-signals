@@ -49,10 +49,10 @@ async function open(t, route = '/', options = {}) {
   return page;
 }
 
-test('the signed-out shell renders all nine routes and only checks its local session', async t => {
+test('the signed-out shell renders every workspace route and only checks its local session', async t => {
   const page = await open(t, '/', { fixture: false });
   const navigation = page.getByRole('navigation', { name: 'Main navigation' });
-  const titles = ['Overview', 'Assets', 'Datasets', 'Experiments', 'Models', 'Review', 'Monitoring', 'Jobs', 'Settings'];
+  const titles = ['Overview', 'Assets', 'Datasets', 'Experiments', 'Models', 'Inference', 'Review', 'Monitoring', 'Jobs', 'Settings'];
   assert.deepEqual((await navigation.getByRole('link').allTextContents()).map(label => label.trim()), titles);
   const requests = [];
   page.on('request', request => requests.push(new URL(request.url()).pathname));
@@ -232,7 +232,7 @@ test('the test-only banner stays visible on every fixture route without API or w
   await page.reload();
   const navigation = page.getByRole('navigation', { name: 'Main navigation' });
   const links = await navigation.getByRole('link').all();
-  assert.equal(links.length, 9);
+  assert.equal(links.length, 10);
   for (const link of links) {
     await link.click();
     assert.equal(await link.getAttribute('aria-current'), 'page');

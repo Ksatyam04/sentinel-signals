@@ -40,6 +40,9 @@ def main():
             from backend.app.registry_scoring import score_bundle
             score_bundle(plan, workspace)
             return 0
+        if kind == "inference_batch":
+            from backend.app.inference_scoring import score_archive
+            return score_archive(plan, workspace)
     except (ValueError, FloatingPointError):
         return 3
     except Exception:

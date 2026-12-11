@@ -230,3 +230,52 @@ h3 { font-size: 1rem; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
 }
+.inference-layout {
+  display: grid;
+  grid-template-columns: minmax(17rem, 0.85fr) minmax(0, 1.75fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+
+.inference-controls, .inference-results { display: grid; gap: 1rem; min-width: 0; }
+.inference-controls .detail, .inference-results .detail { margin: 0; }
+.inference-selectors { display: grid; gap: 0.75rem; }
+.inference-selectors label, .inference-selectors select { min-width: 0; }
+.inference-selectors select { width: 100%; }
+.inference-check { display: flex; align-items: center; gap: 0.65rem; min-height: 44px; }
+.inference-check input { width: 1rem; min-height: 0; }
+.inference-job { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-block-start: 0.75rem; }
+.inference-layout .scope-note {
+  border-inline-start: 3px solid #a96221;
+  padding: 0.5rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+.inference-channel-list, .inference-feature-list { padding-inline-start: 0; list-style: none; }
+.inference-channel-list li, .inference-feature-list li { padding-block: 0.35rem; }
+.inference-feature-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 0.95fr);
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.inference-prediction { border-block-end: 1px solid var(--border, #d1d9dd); }
+.inference-prediction > summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-block: 0.85rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.inference-prediction > summary span::before { content: '+ '; }
+.inference-prediction[open] > summary span::before { content: '− '; }
+.inference-prediction > div { padding-block-end: 0.9rem; }
+.inference-pages { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-block-start: 1rem; }
+@media (max-width: 1100px) {
+  .inference-layout { grid-template-columns: 1fr; }
+}
+@media (max-width: 540px) {
+  .inference-feature-list li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.25rem 0.75rem; }
+  .inference-feature-list code { grid-column: 1 / -1; }
+}

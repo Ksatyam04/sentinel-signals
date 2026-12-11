@@ -20,7 +20,8 @@ from backend.app.events import parse_cursor, read_events, stream
 from backend.app.experiment_config import ExperimentRequest, FeatureRequest, SplitRequest
 from backend.app.experiment_store import create_split, read_records, submit_experiment, submit_features
 from backend.app.registry_config import DeploymentRequest, EvaluationRequest, FreezeRequest, ReasonRequest, RollbackRequest
-from backend.app import registry_store
+from backend.app import inference_store, registry_store
+from backend.app.inference_store import CompatibilityRequest, InferenceRequest
 from backend.app.store import Store
 from backend.app.validation_store import (
     MIB, Problem, cancel_validation, create_asset, fetch_one, fetch_page, not_found, stage_archive, submit_archive,
@@ -346,6 +347,46 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
             actor = authorize(conn, request, tenant_id, "rollback")
             return registry_store.activate(store, conn, tenant_id, actor["actor_id"], actor["key"], asset_id,
                                            body.model_dump(mode="json"), rollback=True)
+
+    @tenant_api.post("/compatibility-checks")
+    def check_compatibility(tenant_id: UUID, body: CompatibilityRequest, request: Request):
+        with store.transaction() as conn:
+            actor = authorize(conn, request, tenant_id, "submit")
+            return inference_store.preview(conn, tenant_id, actor["actor_id"], actor["key"], body.model_dump(mode="json"))
+
+    @tenant_api.post("/inference-batches", status_code=202)
+    def submit_inference(tenant_id: UUID, body: InferenceRequest, request: Request):
+        with store.transaction() as conn:
+            actor = authorize(conn, request, tenant_id, "submit")
+            return inference_store.submit(conn, tenant_id, actor["actor_id"], actor["key"], body.model_dump(mode="json"))
+
+    @tenant_api.get("/inference-batches")
+    def inference_batches(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25,
+                          asset_id: UUID | None = None, simulation: bool | None = None):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return inference_store.read_records(conn, tenant_id, "batches", cursor=cursor, limit=limit,
+                                                asset=asset_id, simulation=simulation)
+
+    @tenant_api.get("/inference-batches/{batch_id}")
+    def inference_batch(request: Request, tenant_id: UUID, batch_id: UUID):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return inference_store.read_records(conn, tenant_id, "batches", record=batch_id)
+
+    @tenant_api.get("/predictions")
+    def predictions(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25,
+                    batch_id: UUID | None = None, acknowledged: bool | None = None):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return inference_store.read_records(conn, tenant_id, "predictions", cursor=cursor, limit=limit,
+                                                batch=batch_id, acknowledged=acknowledged)
+
+    @tenant_api.get("/predictions/{prediction_id}")
+    def prediction(request: Request, tenant_id: UUID, prediction_id: UUID):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return inference_store.read_records(conn, tenant_id, "predictions", record=prediction_id)
 
     @tenant_api.post("/jobs/{job_id}/cancel")
     def cancel(request: Request, tenant_id: UUID, job_id: UUID, body: CancelInput):

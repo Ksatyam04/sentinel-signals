@@ -40,6 +40,8 @@ The three candidate families are majority-class dummy, standardized multinomial 
 
 The integration fixture contains 18 deterministically generated 60-second matrix cycles with five native channels. It uses assigned synthetic labels and label-dependent signal offsets with overlapping variation. The run uses 15 development cycles across three folds and seals three final cycles. Results describe this fixture and have no field, fleet, accuracy or remaining-useful-life implications. Model rows derive `synthetic_only` from validated source provenance. User-declared inputs receive `user_declared_unvalidated`. Any future verified UCI import must provide source and member-hash evidence for the single-rig scope. [UCI Hydraulic Systems dataset and CC BY 4.0 attribution](https://archive.ics.uci.edu/dataset/447/condition+monitoring+of+hydraulic+systems)
 
+The serving check fits these three families on the synthetic development fixture and scores a separate four-cycle generated archive without outcome labels. The test declares that input as user-provided to exercise the external-domain warning and checks prediction and explanation parity against the fitted estimators. Served probabilities do not provide accuracy evidence; release evaluation and accepted human labels retain their own gates. [Inference fixture and explanation methods](local-inference.md)
+
 ## Native verification
 
 On Windows with Python 3.12.10, scikit-learn 1.8.0 and PostgreSQL 17.12, a 90-second, two-thread run completed 12 fits. The supervised stage took 5.33 seconds and the fitting process peaked at 131.58 MiB. The earlier 30-second trial reached the enforced deadline on this host.

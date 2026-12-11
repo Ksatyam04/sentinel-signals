@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 
 from backend.app.compatibility import CHANNEL_BY_ID
 from backend.app.experiment_artifacts import finalize, read_json, write_json
-from backend.app.experiment_config import EVALUATION_KIND, EXPERIMENT_KIND, FEATURE_KIND
+from backend.app.experiment_config import EVALUATION_KIND, EXPERIMENT_KIND, FEATURE_KIND, INFERENCE_KIND
 from backend.app.experiment_store import (
     check_lineage, dataset_input, feature_input, feature_spec, label_source, split_input,
 )
@@ -24,9 +24,9 @@ from backend.app.validation_store import MIB, Problem
 from backend.app.worker import HEARTBEAT_SECONDS, LEASE_SECONDS, finish_attempt, scope
 from scripts.runtime import ROOT
 
-KINDS = (FEATURE_KIND, EXPERIMENT_KIND, EVALUATION_KIND)
+KINDS = (FEATURE_KIND, EXPERIMENT_KIND, EVALUATION_KIND, INFERENCE_KIND)
 RUN_STAGES = {FEATURE_KIND: "Extracting native features", EXPERIMENT_KIND: "Fitting development candidates",
-              EVALUATION_KIND: "Scoring frozen holdout bundle"}
+              EVALUATION_KIND: "Scoring frozen holdout bundle", INFERENCE_KIND: "Scoring validated cycles"}
 
 
 @dataclass(frozen=True)
@@ -46,14 +46,19 @@ class ChildNotReaped(RuntimeError):
 
 def transition(conn, lease, status, *, completed=0, total=None, error=None, result=None):
     action = "Release evaluation" if lease.kind == EVALUATION_KIND else "Development work"
+    if lease.kind == INFERENCE_KIND:
+        action = "Inference"
     stages = {"succeeded": f"{action} complete", "failed": f"{action} failed",
               "cancelled": f"{action} cancelled", "dead_letter": f"{action} lease expired"}
     detail = {"stage": stages[status], "completed_items": completed, "total_items": total}
+    progress = 100 if status == "succeeded" else 0
+    if lease.kind == INFERENCE_KIND and total and status != "succeeded":
+        progress = min(99, 100 * completed // total)
     conn.execute("""
         UPDATE job_runs SET status = %s, progress = %s, progress_detail = %s, error_code = %s,
             result = %s, lease_token = NULL, lease_expires_at = NULL, updated_at = clock_timestamp()
         WHERE tenant_id = %s AND id = %s
-    """, (status, 100 if status == "succeeded" else 0, Jsonb(detail), error,
+    """, (status, progress, Jsonb(detail), error,
           Jsonb(result) if result is not None else None, lease.tenant, lease.job))
     job_event(conn, lease.tenant, lease.job, lease.dataset, status)
 
@@ -64,7 +69,7 @@ def claim(store, tenant, worker_id):
         tenant_lock(conn, tenant)
         row = conn.execute("""
             SELECT id, status, kind, payload, requested_by, attempt_count, max_attempts,
-                lease_token, cancel_requested_at
+                lease_token, cancel_requested_at, progress, progress_detail
             FROM job_runs WHERE tenant_id = %s AND kind = ANY(%s) AND (
                 (status = 'queued' AND available_at <= clock_timestamp()) OR
                 (status = 'running' AND lease_expires_at <= clock_timestamp()))
@@ -77,18 +82,24 @@ def claim(store, tenant, worker_id):
                                  UUID(row["payload"]["resource_id"]), row["requested_by"], row["kind"])
         if row["status"] == "running":
             finish_attempt(conn, tenant, row["id"], row["lease_token"], "lease_expired", "LEASE_EXPIRED")
+        details = {"stage": "Checking inputs"}
+        progress = 0
+        if lease.kind == INFERENCE_KIND:
+            details = {**row["progress_detail"], **details}
+            progress = row["progress"]
+        rendered = {"completed": details.get("completed_items", 0), "total": details.get("total_items")}
         if row["cancel_requested_at"] is not None:
-            transition(conn, lease, "cancelled")
+            transition(conn, lease, "cancelled", **rendered)
             return None
         if row["attempt_count"] >= row["max_attempts"]:
-            transition(conn, lease, "dead_letter", error="LEASE_EXPIRED")
+            transition(conn, lease, "dead_letter", error="LEASE_EXPIRED", **rendered)
             return None
         attempt = conn.execute("""
-            UPDATE job_runs SET status = 'running', progress = 0, progress_detail = %s, error_code = NULL,
+            UPDATE job_runs SET status = 'running', progress = %s, progress_detail = %s, error_code = NULL,
                 attempt_count = attempt_count + 1, lease_token = %s,
                 lease_expires_at = clock_timestamp() + make_interval(secs => %s), updated_at = clock_timestamp()
             WHERE tenant_id = %s AND id = %s RETURNING attempt_count
-        """, (Jsonb({"stage": "Checking inputs"}), token, LEASE_SECONDS, tenant, row["id"])).fetchone()
+        """, (progress, Jsonb(details), token, LEASE_SECONDS, tenant, row["id"])).fetchone()
         conn.execute("""
             INSERT INTO job_attempts(tenant_id, job_id, attempt_no, lease_token, worker_id)
             VALUES (%s, %s, %s, %s, %s)
@@ -215,14 +226,15 @@ def fit_plan(store, lease, dataset, feature, experiment, split, source):
     return plan, groups
 
 
-def supervise(store, lease, workspace, deadline, total, threads):
+def supervise(store, lease, workspace, deadline, total, threads, *, completed=0):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PG")}
     env.update(OPENBLAS_NUM_THREADS=str(threads), OMP_NUM_THREADS=str(threads),
                MKL_NUM_THREADS=str(threads), BLIS_NUM_THREADS=str(threads))
-    timeout = "EVALUATION_TIMEOUT" if lease.kind == EVALUATION_KIND else "DEVELOPMENT_TIMEOUT"
+    prefix = {EVALUATION_KIND: "EVALUATION", INFERENCE_KIND: "INFERENCE"}.get(lease.kind, "DEVELOPMENT")
+    timeout = f"{prefix}_TIMEOUT"
     if monotonic() >= deadline:
         return timeout
-    if not heartbeat(store, lease, 0, total):
+    if not heartbeat(store, lease, completed, total):
         return "LEASE_INTERRUPTED"
     process = subprocess.Popen(
         [sys.executable, "-m", "backend.app.development_job", lease.kind, str(workspace)],
@@ -238,13 +250,13 @@ def supervise(store, lease, workspace, deadline, total, threads):
             except subprocess.TimeoutExpired:
                 if monotonic() >= deadline:
                     return timeout
-                completed = min(total, sum(1 for _ in workspace.glob("step-*")))
+                if lease.kind != INFERENCE_KIND:
+                    completed = min(total, sum(1 for _ in workspace.glob("step-*")))
                 if not heartbeat(store, lease, completed, total):
                     return "LEASE_INTERRUPTED"
             else:
                 if monotonic() > deadline:
                     return timeout
-                prefix = "EVALUATION" if lease.kind == EVALUATION_KIND else "DEVELOPMENT"
                 return {0: None, 2: "SOURCE_HASH_MISMATCH", 3: f"{prefix}_INPUT_INVALID"}.get(
                     code, f"{prefix}_PROCESS_FAILED")
     finally:
@@ -337,6 +349,9 @@ def save_experiment(conn, lease, dataset, split, report, artifacts):
 
 
 def run_job(store, lease):
+    if lease.kind == INFERENCE_KIND:
+        from backend.app.inference_worker import run_inference
+        return run_inference(store, lease)
     if lease.kind == EVALUATION_KIND:
         from backend.app.registry_worker import run_evaluation
         return run_evaluation(store, lease)

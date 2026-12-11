@@ -102,13 +102,15 @@ def serve(store, port=0):
             thread.join(10)
 
 
-def upload(client, tenant, profile, path, tag="s06"):
+def upload(client, tenant, profile, path, tag="s06", *, asset_id=None, archive_format=MATRIX_FORMAT):
     base = f"/api/v1/tenants/{tenant}"
-    asset = client.call(f"{base}/assets", 201, key=f"{tag}-create-asset", payload={
-        "identifier": f"{tag}-synthetic-rig", "name": f"Synthetic {tag.upper()} rig", "profile_id": profile,
-        "provenance": "synthetic_demo",
-    })
-    fields = {"asset_id": asset["id"], "profile_id": profile, "name": f"Generated {tag.upper()} cycles", "format": MATRIX_FORMAT}
+    if asset_id is None:
+        asset_id = client.call(f"{base}/assets", 201, key=f"{tag}-create-asset", payload={
+            "identifier": f"{tag}-synthetic-rig", "name": f"Synthetic {tag.upper()} rig", "profile_id": profile,
+            "provenance": "synthetic_demo",
+        })["id"]
+    fields = {"asset_id": asset_id, "profile_id": profile,
+              "name": f"Generated {tag.upper()} cycles", "format": archive_format}
     boundary = uuid4().hex
     form = b"".join(
         f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()

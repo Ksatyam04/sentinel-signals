@@ -116,8 +116,8 @@ export function UploadArchive({ base, profiles, assets, refresh }: {
   </SubmissionForm>;
 }
 
-export function CancelValidation({ path, refresh }: { path: string; refresh: () => void }) {
-  return <SubmissionForm title="Cancel validation" label="Request cancellation" submit={async (data, key) => {
+export function CancelJob({ path, refresh, action }: { path: string; refresh: () => void; action: string }) {
+  return <SubmissionForm title={`Cancel ${action}`} label="Request cancellation" submit={async (data, key) => {
     await mutate(path, { reason: data.get('reason') }, key);
     refresh();
   }}>

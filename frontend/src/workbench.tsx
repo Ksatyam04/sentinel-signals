@@ -1,6 +1,6 @@
 import {
   Activity, Archive, ArrowDownRight, ArrowLeft, ArrowRight, Boxes, Cable, ChartNoAxesCombined,
-  ClipboardCheck, Database, FlaskConical, Gauge, Layers3, ListTodo, Menu, Settings2,
+  ClipboardCheck, Database, FlaskConical, Gauge, Layers3, ListTodo, Menu, Play, Settings2,
 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
@@ -22,6 +22,7 @@ const nav = [
   { path: '/datasets', title: 'Datasets', description: 'Inspect hydraulic cycle imports and validation status.', icon: Database },
   { path: '/experiments', title: 'Experiments', description: 'Compare pump-leakage candidates on development data.', icon: FlaskConical },
   { path: '/models', title: 'Models', description: 'Inspect immutable versions, evaluation scope and deployment history.', icon: Layers3 },
+  { path: '/inference', title: 'Inference', description: 'Score completed hydraulic cycles or replay their processing locally.', icon: Play },
   { path: '/review', title: 'Review', description: 'Inspect model predictions and human annotation history.', icon: ClipboardCheck },
   { path: '/monitoring', title: 'Monitoring', description: 'Inspect processed batches and human-labeled performance when available.', icon: ChartNoAxesCombined },
   { path: '/jobs', title: 'Jobs', description: 'Inspect background work, progress and failure details.', icon: ListTodo },
@@ -65,6 +66,7 @@ type WorkbenchProps =
     datasetDetail: ReactNode;
     cancelForm: ReactNode;
     registry: ReactNode;
+    inference: ReactNode;
   };
 
 function Brand() {
@@ -283,6 +285,7 @@ export function Workbench(props: WorkbenchProps) {
             <Route path="/datasets/cycles/:cycleId" element={<CycleDetail source={source} />} />
             <Route path="/experiments" element={placeholder('Experiment results will appear after a development run completes.')} />
             <Route path="/models" element={live?.registry ?? placeholder('Sign in to inspect the model registry.')} />
+            <Route path="/inference" element={live?.inference ?? placeholder('Sign in to inspect inference batches.')} />
             <Route path="/review" element={placeholder('Predictions awaiting review and submitted human annotations will appear here.')} />
             <Route path="/monitoring" element={placeholder('Batch measurements will appear after processing. Performance requires accepted human labels.')} />
             <Route path="/jobs" element={<ReadPanel state={source?.jobs ?? disconnected}>{jobs => <JobList jobs={jobs} />}</ReadPanel>} />

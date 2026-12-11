@@ -740,8 +740,9 @@ paths:
     post:
       operationId: checkCompatibility
       summary: Check structure separately from validated domain
-      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
-        Mutation replay rechecks authorization.'
+      description: 'Minimum role: editor. Preview the validated native schema against a frozen model.
+        Unvalidated or quarantined datasets produce an incompatible report. Physical scope is reported independently.
+        Tenant authorization is rechecked on replay.'
       parameters:
       - $ref: '#/components/parameters/TenantId'
       - $ref: '#/components/parameters/CSRF'
@@ -765,8 +766,10 @@ paths:
     post:
       operationId: inferBatch
       summary: Schedule compatible batch or paced local replay
-      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
-        Mutation replay rechecks authorization.'
+      description: 'Minimum role: editor. Submit a validated dataset attached to the selected asset and pin its
+        active frozen deployment. An unvalidated physical domain requires explicit acknowledgement. Replay
+        publishes already completed cycles in source-key order, with a minimum interval between publications.
+        Tenant authorization is rechecked on replay.'
       parameters:
       - $ref: '#/components/parameters/TenantId'
       - $ref: '#/components/parameters/CSRF'
@@ -2693,6 +2696,7 @@ components:
           type: integer
           minimum: 100
           maximum: 5000
+          description: Paced replay only. Defaults to 200 ms between publication of completed cycles.
         acknowledge_external_domain:
           type: boolean
       required:
@@ -2720,6 +2724,10 @@ components:
         job_id:
           type: string
           format: uuid
+        deployment_id:
+          type: [string, 'null']
+          format: uuid
+          description: Pinned activation. May be null for legacy records.
         mode:
           type: string
           enum:
@@ -2727,6 +2735,13 @@ components:
           - paced_replay
         simulation:
           type: boolean
+          description: True for paced replay or for a synthetic asset or dataset.
+        replay_interval_ms:
+          type: [integer, 'null']
+          minimum: 100
+          maximum: 5000
+        evaluation_scope:
+          enum: [confirmatory, exploratory, null]
         compatibility:
           $ref: '#/components/schemas/CompatibilityReport'
         prediction_count:
@@ -2741,8 +2756,11 @@ components:
       - dataset_id
       - model_id
       - job_id
+      - deployment_id
       - mode
       - simulation
+      - replay_interval_ms
+      - evaluation_scope
       - compatibility
       - prediction_count
       - created_at
@@ -2760,6 +2778,9 @@ components:
           maxLength: 40
         contribution:
           type: number
+        perturbed_value:
+          type: number
+          description: Replacement value for a forest mean-sensitivity probe in the corresponding feature unit.
       required:
       - feature
       - value
@@ -2774,9 +2795,13 @@ components:
           enum:
           - logistic_score_contribution
           - perturbation_sensitivity
+          - majority_class_baseline
         model_id:
           type: string
           format: uuid
+        predicted_class:
+          type: integer
+          enum: [0, 1, 2]
         method_version:
           type: string
           maxLength: 80
@@ -2784,6 +2809,12 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/FeatureContribution'
+        intercept:
+          type: number
+          description: Intercept of the predicted class logit for logistic regression.
+        omitted_contribution:
+          type: number
+          description: Sum of feature terms outside the displayed logistic contribution list.
         limitations:
           type: array
           items:
@@ -2792,6 +2823,7 @@ components:
       required:
       - method
       - model_id
+      - predicted_class
       - method_version
       - features
       - limitations
@@ -2808,6 +2840,23 @@ components:
         cycle_id:
           type: string
           format: uuid
+        source_cycle_key:
+          type: string
+          description: Source identity used to order completed cycles for local replay.
+        mode:
+          type: string
+          enum: [batch, paced_replay]
+        simulation:
+          type: boolean
+          description: Inherits the batch simulation flag, including for completed-cycle replay.
+        evaluation_scope:
+          type: [string, 'null']
+          enum: [exploratory, confirmatory, null]
+          description: Evaluation scope of the pinned deployment, if present.
+        ordinal:
+          type: [integer, 'null']
+          minimum: 1
+          description: Processing order within the batch. May be null for legacy records.
         model_id:
           type: string
           format: uuid
@@ -2855,10 +2904,16 @@ components:
         created_at:
           type: string
           format: date-time
+          description: Application publication time for the prediction.
       required:
       - id
       - batch_id
       - cycle_id
+      - source_cycle_key
+      - mode
+      - simulation
+      - evaluation_scope
+      - ordinal
       - model_id
       - predicted_class
       - probabilities

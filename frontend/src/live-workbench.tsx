@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useMatch, useSearchParams } from 'react-router-dom';
 import { JobBadge, JobProgress } from './job-progress';
+import { BatchDetails, BatchHistory, InferenceSelection } from './inference';
+import type { Batch, PredictionPage } from './inference';
 import { ModelRegistry } from './model-registry';
 import type { Deployment, Evaluation, RegistryModel, RegistrySplit } from './model-registry';
 import { ReadPanel } from './read-state';
 import { api, ApiError, mutate, records } from './validation-api';
 import type { Asset, Cycle, Dataset, Identity, Membership, Profile } from './validation-api';
-import { CancelValidation, ErrorMessage, NewAsset, SignIn, UploadArchive } from './validation-forms';
+import { CancelJob, ErrorMessage, NewAsset, SignIn, UploadArchive } from './validation-forms';
 import { Workbench } from './workbench';
 import { datasetLabels, provenanceLabels } from './workflow';
 import type { AssetRow, Connection, Job, ReadState } from './workflow';
@@ -53,6 +55,49 @@ function record<T>(path: string, signal: AbortSignal) {
 
 function available<T>(state: ReadState<T>): T | undefined {
   return state.kind === 'ready' || state.kind === 'stale' ? state.data : undefined;
+}
+
+function SelectedBatch({ base, batchId, assets, datasets, revision, onExpired }: {
+  base: string; batchId: string; assets: Asset[]; datasets: Dataset[]; revision: number; onExpired: () => void;
+}) {
+  const [cursors, setCursors] = useState<string[]>([]);
+  const batch = useRead<Batch>(`${base}/inference-batches/${encodeURIComponent(batchId)}`, revision, onExpired, record);
+  const jobId = available(batch)?.job_id;
+  const job = useRead<Job>(jobId ? `${base}/jobs/${jobId}` : null, revision, onExpired, record);
+  const params = new URLSearchParams({ batch_id: batchId, limit: '25' });
+  if (cursors.length) params.set('cursor', cursors[cursors.length - 1]);
+  const predictions = useRead<PredictionPage>(jobId ? `${base}/predictions?${params}` : null, revision, onExpired, record);
+  return <ReadPanel state={batch}>{item => <BatchDetails batch={item} job={job} predictions={predictions}
+    asset={assets.find(asset => asset.id === item.asset_id)} dataset={datasets.find(data => data.id === item.dataset_id)}
+    back={cursors.length > 0} previous={() => setCursors(cursors.slice(0, -1))}
+    next={cursor => setCursors([...cursors, cursor])} />}</ReadPanel>;
+}
+
+function InferenceWorkspace({ base, canWrite, revision, refresh, onExpired }: {
+  base: string; canWrite: boolean; revision: number; refresh: () => void; onExpired: () => void;
+}) {
+  const [query, setQuery] = useSearchParams();
+  const assets = useRead<Asset[]>(`${base}/assets`, revision, onExpired, records);
+  const datasets = useRead<Dataset[]>(`${base}/datasets`, revision, onExpired, records);
+  const batches = useRead<Batch[]>(`${base}/inference-batches`, revision, onExpired, records);
+  const batchId = query.get('batch') ?? available(batches)?.at(-1)?.id;
+  const select = (batch: string) => {
+    setQuery({ batch });
+    refresh();
+  };
+  return <div className="inference-layout">
+    <div className="inference-controls">
+      <ReadPanel state={batches}>{rows => <BatchHistory batches={rows} selected={batchId ?? ''}
+        assets={available(assets) ?? []} select={select} />}</ReadPanel>
+      {canWrite && <ReadPanel state={assets}>{assetRows => <ReadPanel state={datasets}>{inputRows =>
+        <InferenceSelection assets={assetRows} datasets={inputRows} base={base} selectBatch={select} />
+      }</ReadPanel>}</ReadPanel>}
+    </div>
+    <div className="inference-results">
+      {batchId && <SelectedBatch key={batchId} base={base} batchId={batchId} assets={available(assets) ?? []}
+        datasets={available(datasets) ?? []} revision={revision} onExpired={onExpired} />}
+    </div>
+  </div>;
 }
 
 function assetRow(asset: Asset, profiles: Profile[]): AssetRow {
@@ -239,9 +284,13 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
         next.set(field, value);
         return next;
       })} refresh={refresh} />}
-    cancelForm={canWrite && jobId && available(job)?.kind === 'validate_dataset' && !available(job)?.cancel_requested &&
+    inference={listRoute === '/inference' && <InferenceWorkspace base={base} canWrite={canWrite} revision={revision}
+      onExpired={onExpired} refresh={refresh} />}
+    cancelForm={canWrite && jobId && ['validate_dataset', 'inference_batch'].includes(available(job)?.kind ?? '') &&
+      !available(job)?.cancel_requested &&
       ['queued', 'running'].includes(available(job)?.status ?? '') &&
-      <CancelValidation key={jobId} path={`${base}/jobs/${encodeURIComponent(jobId)}/cancel`} refresh={refresh} />} />;
+      <CancelJob key={jobId} path={`${base}/jobs/${encodeURIComponent(jobId)}/cancel`}
+        action={available(job)?.kind === 'inference_batch' ? 'inference' : 'validation'} refresh={refresh} />} />;
 }
 
 export function LiveWorkbench() {

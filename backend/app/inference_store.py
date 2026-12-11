@@ -153,7 +153,8 @@ BATCHES = """
 PREDICTIONS = """
     SELECT p.id, p.batch_id, p.cycle_id, c.source_cycle_key, b.model_id, p.predicted_class, p.probabilities,
            b.mode, b.simulation, e.scope AS evaluation_scope,
-           p.scope_warning, p.explanation, p.acknowledged_at, p.acknowledgement_note, p.created_at, p.ordinal,
+           p.scope_warning, p.explanation, p.acknowledged_by, p.acknowledged_at, p.acknowledgement_note,
+           p.created_at, p.ordinal,
            (SELECT a.target FROM sentinel_annotations a WHERE a.tenant_id = p.tenant_id
             AND a.cycle_id = p.cycle_id AND a.status = 'accepted') AS accepted_label
     FROM sentinel_predictions p
@@ -179,8 +180,7 @@ def read_records(conn, tenant, relation, *, record=None, cursor=None, limit=25,
         fetch_one(conn, tenant, "assets", asset)
     if batch is not None:
         read_records(conn, tenant, "batches", record=batch)
-    for field, value in (("b.asset_id", asset), ("b.simulation", simulation), ("p.batch_id", batch),
-                         ("(p.acknowledged_at IS NOT NULL)", acknowledged)):
+    for field, value in (("b.asset_id", asset), ("b.simulation", simulation), ("p.batch_id", batch)):
         if value is not None:
             where.append(f"{field} = %s")
             inputs.append(value)
@@ -188,7 +188,8 @@ def read_records(conn, tenant, relation, *, record=None, cursor=None, limit=25,
     if batch is not None:
         order = "COALESCE(p.ordinal, 0)"
     if cursor is not None:
-        # Anchor only within the current tenant and filters.
+        # Acknowledgement can move the anchor out of the queue without moving its sort position.
+        # Keep the anchor scoped to the tenant and the other filters.
         conditions = " AND ".join(where)
         anchor = conn.execute(f"SELECT * FROM ({source} WHERE {conditions} AND {alias}.id = %s) item",
                               (*inputs, cursor)).fetchone()
@@ -196,6 +197,9 @@ def read_records(conn, tenant, relation, *, record=None, cursor=None, limit=25,
             raise not_found()
         where.append(f"({order}, {alias}.id) > (%s, %s)")
         inputs.extend((anchor["created_at"] if batch is None else anchor["ordinal"] or 0, cursor))
+    if acknowledged is not None:
+        where.append("(p.acknowledged_at IS NOT NULL) = %s")
+        inputs.append(acknowledged)
     rows = conn.execute(f"{source} WHERE {' AND '.join(where)} ORDER BY {order}, {alias}.id LIMIT %s",
                         (*inputs, limit + 1)).fetchall()
     return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}

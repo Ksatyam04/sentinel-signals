@@ -84,7 +84,7 @@ def test() -> int:
 
 
 def verify() -> int:
-    print("Running native runtime, tenant security, validation, development, registry and inference verification.", flush=True)
+    print("Running native runtime, tenant security, validation, development, registry, inference and review checks.", flush=True)
     runtime_report = doctor()
     stages = [
         ("python -m scripts.project doctor", 0),
@@ -102,13 +102,17 @@ def verify() -> int:
     if stages[2][1] == 0:
         inference.append("--browser")
     stages.append(("python -m scripts.project " + " ".join(inference[3:]), run(inference)))
+    review = [sys.executable, "-m", "scripts.project", "review-test"]
+    if stages[2][1] == 0:
+        review.append("--browser")
+    stages.append(("python -m scripts.project " + " ".join(review[3:]), run(review)))
     if stages[2][1] == 0:
         stages.append(("python -m scripts.project validation-test",
                        run([sys.executable, "-m", "scripts.project", "validation-test"])))
     commit = capture([executable("git"), "rev-parse", "HEAD"], "Could not identify the Git checkpoint.")
     timestamp = datetime.now(timezone.utc)
     manifest = {
-        "scope": "Native runtime, authorization, S04 browser validation, S06 experiments, S07 registry and S08 inference",
+        "scope": "Native runtime, authorization, S04 browser validation, S06 experiments, S07 registry, S08 inference and S09 review",
         "recorded_at": timestamp.isoformat(),
         "base_commit": commit,
         "platform": {"os": platform.system(), "architecture": platform.machine(), "logical_cpus": os.cpu_count()},
@@ -139,6 +143,11 @@ def verify() -> int:
                          "backend/app/inference_scoring.py", "backend/tests/inference_integration.py",
                          "frontend/src/inference.tsx", "frontend/tests/inference.integration.mjs")
         },
+        "review_source_sha256": {
+            name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+            for name in ("backend/app/review_store.py", "backend/tests/review_integration.py",
+                         "frontend/src/prediction-review.tsx", "frontend/tests/review.integration.mjs")
+        },
         "checks": [{"command": command, "exit_code": code} for command, code in stages],
         "artifacts": ["dist/index.html", "dist/health.mjs"] if stages[2][1] == 0 else [],
         "deferred": ["verified reference import", "official-data release evidence"],
@@ -160,13 +169,13 @@ def launch_application(command: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("doctor", "test", "smoke", "verify", "db-test", "validation-test",
-                                            "experiment-test", "registry-test", "inference-test",
+                                            "experiment-test", "registry-test", "inference-test", "review-test",
                                             *APPLICATION_MODULES))
     parser.add_argument("--browser", action="store_true", help="Also exercise the built workbench in Chromium.")
     args = parser.parse_args()
     command = args.command
-    if args.browser and command not in ("registry-test", "inference-test"):
-        parser.error("--browser requires registry-test or inference-test")
+    if args.browser and command not in ("registry-test", "inference-test", "review-test"):
+        parser.error("--browser requires registry-test, inference-test or review-test")
     if sys.prefix == sys.base_prefix:
         relative = "Scripts/python.exe" if os.name == "nt" else "bin/python"
         interpreter = ROOT / ".venv" / relative
@@ -188,6 +197,11 @@ def main() -> int:
             if not all(importlib.util.find_spec(module) for module in ("fastapi", "psycopg", "uvicorn")):
                 raise PrerequisiteError("Install backend/requirements.txt for the S04 integration check.")
             return run([sys.executable, "-m", "backend.tests.validation_integration"])
+        elif command == "review-test":
+            if not all(importlib.util.find_spec(module) for module in ("fastapi", "psycopg", "uvicorn", "argon2")):
+                raise PrerequisiteError("Install backend/requirements.txt for the S09 integration check.")
+            return run([sys.executable, "-m", "backend.tests.review_integration",
+                        *(["--browser"] if args.browser else [])])
         elif command in ("experiment-test", "registry-test", "inference-test"):
             if not all(importlib.util.find_spec(mod) for mod in ("pyarrow", "sklearn", "threadpoolctl")):
                 raise PrerequisiteError("Install backend/requirements.txt for model-workflow integration checks.")

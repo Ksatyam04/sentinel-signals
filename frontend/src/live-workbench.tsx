@@ -2,9 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useMatch, useSearchParams } from 'react-router-dom';
 import { JobBadge, JobProgress } from './job-progress';
 import { BatchDetails, BatchHistory, InferenceSelection } from './inference';
-import type { Batch, PredictionPage } from './inference';
+import type { Batch, Prediction, PredictionPage } from './inference';
 import { ModelRegistry } from './model-registry';
 import type { Deployment, Evaluation, RegistryModel, RegistrySplit } from './model-registry';
+import { AnnotationRecord, PredictionList, RequestHeader, RequestLabel, ReviewEvidence, ReviewPages,
+  SubmitAnnotation } from './prediction-review';
+import type { Annotation, LabelRequest, Page } from './prediction-review';
 import { ReadPanel } from './read-state';
 import { api, ApiError, mutate, records } from './validation-api';
 import type { Asset, Cycle, Dataset, Identity, Membership, Profile } from './validation-api';
@@ -100,6 +103,109 @@ function InferenceWorkspace({ base, canWrite, revision, refresh, onExpired }: {
   </div>;
 }
 
+interface ReviewProps {
+  base: string;
+  canWrite: boolean;
+  revision: number;
+  refresh: () => void;
+  onExpired: () => void;
+}
+
+function RequestAnnotations({ base, canWrite, revision, refresh, onExpired, request }: ReviewProps & {
+  request: LabelRequest;
+}) {
+  const [cursors, setCursors] = useState<string[]>([]);
+  const path = `${base}/label-requests/${request.id}/annotations`;
+  const params = new URLSearchParams({ limit: '10' });
+  if (cursors.length) params.set('cursor', cursors[cursors.length - 1]);
+  const history = useRead<Page<Annotation>>(`${path}?${params}`, revision, onExpired, record);
+  return <ReadPanel state={history}>{data => <>
+    {canWrite && history.kind === 'ready' && request.status === 'open' && !cursors.length &&
+      <SubmitAnnotation path={path} refresh={refresh} />}
+    {data.items.length === 0 && <p>No annotation has been submitted for this request.</p>}
+    {data.items.map(annotation => <AnnotationRecord key={annotation.id} annotation={annotation} base={base}
+      canReview={canWrite && history.kind === 'ready' && request.status === 'submitted'} refresh={refresh} />)}
+    <ReviewPages cursors={cursors} setCursors={setCursors} next={data.next_cursor} name="annotations" />
+  </>}</ReadPanel>;
+}
+
+function SelectedPrediction({ predictionId, ...props }: ReviewProps & { predictionId: string }) {
+  const { base, canWrite, revision, refresh, onExpired } = props;
+  const [cursors, setCursors] = useState<string[]>([]);
+  const [requestId, setRequestId] = useState('');
+  const path = `${base}/predictions/${encodeURIComponent(predictionId)}`;
+  const prediction = useRead<Prediction>(path, revision, onExpired, record);
+  const params = new URLSearchParams({ prediction_id: predictionId, limit: '10' });
+  if (cursors.length) params.set('cursor', cursors[cursors.length - 1]);
+  const requests = useRead<Page<LabelRequest>>(available(prediction) ? `${base}/label-requests?${params}` : null,
+    revision, onExpired, record);
+  return <>
+    <p><Link to="/review">All predictions</Link></p>
+    <ReadPanel state={prediction}>{item => <div className="review-layout">
+      <div><ReviewEvidence prediction={item} path={path} canWrite={canWrite && prediction.kind === 'ready'}
+        refresh={refresh} /></div>
+      <div><ReadPanel state={requests}>{page => {
+        const request = page.items.find(row => row.id === requestId) ?? page.items[0];
+        const writable = canWrite && requests.kind === 'ready';
+        const active = page.items.some(row => row.status === 'open' || row.status === 'submitted');
+        return <>
+          {writable && !cursors.length && !active &&
+            <RequestLabel path={path} correction={item.accepted_label !== null} refresh={() => {
+              setRequestId('');
+              refresh();
+            }} />}
+          <section className="panel detail workflow-form review-record">
+            <h2>Label history</h2>
+            {!request && <p>No label requests for this cycle.</p>}
+            {request && <>
+              {page.items.length > 1 && <label>Label request <select value={request.id}
+                onChange={event => setRequestId(event.target.value)}>
+                {page.items.map(row => <option key={row.id} value={row.id}>{row.question.slice(0, 90)}
+                  {' · '}{new Date(row.created_at).toLocaleString()}</option>)}
+              </select></label>}
+              <RequestHeader request={request} prediction={predictionId} />
+              <RequestAnnotations key={request.id} {...props} canWrite={writable} request={request} />
+            </>}
+            <ReviewPages cursors={cursors} setCursors={value => {
+              setCursors(value);
+              setRequestId('');
+            }} next={page.next_cursor} name="requests" />
+          </section>
+        </>;
+      }}</ReadPanel></div>
+    </div>}</ReadPanel>
+  </>;
+}
+
+function ReviewWorkspace({ base, revision, onExpired, ...actions }: ReviewProps) {
+  const [query] = useSearchParams();
+  const predictionId = query.get('prediction');
+  const [filter, setFilter] = useState('');
+  const [cursors, setCursors] = useState<string[]>([]);
+  const params = new URLSearchParams({ limit: '25' });
+  if (filter) params.set('acknowledged', filter);
+  if (cursors.length) params.set('cursor', cursors[cursors.length - 1]);
+  const predictions = useRead<PredictionPage>(predictionId ? null : `${base}/predictions?${params}`,
+    revision, onExpired, record);
+  if (predictionId) return <SelectedPrediction key={predictionId} predictionId={predictionId} base={base}
+    revision={revision} onExpired={onExpired} {...actions} />;
+  return <section className="panel detail workflow-form">
+    <h2>Saved predictions</h2>
+    <label>Acknowledgement status <select value={filter} onChange={event => {
+      setFilter(event.target.value);
+      setCursors([]);
+    }}>
+      <option value="">All predictions</option>
+      <option value="false">Unread</option>
+      <option value="true">Acknowledged</option>
+    </select></label>
+    <ReadPanel state={predictions}>{page => <>
+      <PredictionList items={page.items} />
+      <ReviewPages cursors={cursors} setCursors={setCursors} next={page.next_cursor} name="predictions" />
+    </>}</ReadPanel>
+  </section>;
+}
+
 function assetRow(asset: Asset, profiles: Profile[]): AssetRow {
   const profile = profiles.find(entry => entry.id === asset.profile_id);
   return { id: asset.id, name: asset.name, location: asset.location_label || 'Unspecified',
@@ -134,7 +240,7 @@ function useEvents(base: string, refresh: () => void) {
           restart = window.setTimeout(connect, 5000);
         }
       };
-      for (const event of ['asset.created', 'job.updated', 'registry.updated', 'resync_required']) {
+      for (const event of ['asset.created', 'job.updated', 'registry.updated', 'review.updated', 'resync_required']) {
         stream.addEventListener(event, refresh);
       }
     }
@@ -285,6 +391,8 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
         return next;
       })} refresh={refresh} />}
     inference={listRoute === '/inference' && <InferenceWorkspace base={base} canWrite={canWrite} revision={revision}
+      onExpired={onExpired} refresh={refresh} />}
+    review={listRoute === '/review' && <ReviewWorkspace base={base} canWrite={canWrite} revision={revision}
       onExpired={onExpired} refresh={refresh} />}
     cancelForm={canWrite && jobId && ['validate_dataset', 'inference_batch'].includes(available(job)?.kind ?? '') &&
       !available(job)?.cancel_requested &&

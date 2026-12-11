@@ -20,8 +20,9 @@ from backend.app.events import parse_cursor, read_events, stream
 from backend.app.experiment_config import ExperimentRequest, FeatureRequest, SplitRequest
 from backend.app.experiment_store import create_split, read_records, submit_experiment, submit_features
 from backend.app.registry_config import DeploymentRequest, EvaluationRequest, FreezeRequest, ReasonRequest, RollbackRequest
-from backend.app import inference_store, registry_store
+from backend.app import inference_store, registry_store, review_store
 from backend.app.inference_store import CompatibilityRequest, InferenceRequest
+from backend.app.review_store import Acknowledgement, AnnotationInput, AnnotationReview, LabelRequest, LabelStatus
 from backend.app.store import Store
 from backend.app.validation_store import (
     MIB, Problem, cancel_validation, create_asset, fetch_one, fetch_page, not_found, stage_archive, submit_archive,
@@ -387,6 +388,48 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
         with store.transaction() as conn:
             authorize(conn, request, tenant_id)
             return inference_store.read_records(conn, tenant_id, "predictions", record=prediction_id)
+
+    @tenant_api.post("/predictions/{prediction_id}/acknowledgements")
+    def acknowledge_prediction(request: Request, tenant_id: UUID, prediction_id: UUID, body: Acknowledgement):
+        with store.transaction() as conn:
+            principal = authorize(conn, request, tenant_id, "review")
+            return review_store.apply(conn, tenant_id, principal, review_store.acknowledge, prediction_id, body,
+                                      kind="prediction", status=200)
+
+    @tenant_api.post("/predictions/{prediction_id}/label-requests", status_code=201)
+    def create_label_request(request: Request, tenant_id: UUID, prediction_id: UUID, body: LabelRequest):
+        with store.transaction() as conn:
+            principal = authorize(conn, request, tenant_id, "review")
+            return review_store.apply(conn, tenant_id, principal, review_store.request_label, prediction_id, body,
+                                      kind="label_request", status=201)
+
+    @tenant_api.get("/label-requests")
+    def label_requests(request: Request, tenant_id: UUID, prediction_id: UUID | None = None,
+                       status: LabelStatus | None = None, cursor: UUID | None = None, limit: PageSize = 25):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return review_store.label_requests(conn, tenant_id, prediction_id, status, cursor, limit)
+
+    @tenant_api.get("/label-requests/{label_request_id}/annotations")
+    def list_annotations(request: Request, tenant_id: UUID, label_request_id: UUID,
+                         cursor: UUID | None = None, limit: PageSize = 25):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return review_store.annotations(conn, tenant_id, label_request_id, cursor, limit)
+
+    @tenant_api.post("/label-requests/{label_request_id}/annotations", status_code=201)
+    def submit_annotation(request: Request, tenant_id: UUID, label_request_id: UUID, body: AnnotationInput):
+        with store.transaction() as conn:
+            principal = authorize(conn, request, tenant_id, "review")
+            return review_store.apply(conn, tenant_id, principal, review_store.submit_annotation, label_request_id,
+                                      body, kind="annotation", status=201)
+
+    @tenant_api.post("/annotations/{annotation_id}/review")
+    def review_annotation(request: Request, tenant_id: UUID, annotation_id: UUID, body: AnnotationReview):
+        with store.transaction() as conn:
+            principal = authorize(conn, request, tenant_id, "review")
+            return review_store.apply(conn, tenant_id, principal, review_store.review_annotation, annotation_id,
+                                      body, kind="annotation", status=200)
 
     @tenant_api.post("/jobs/{job_id}/cancel")
     def cancel(request: Request, tenant_id: UUID, job_id: UUID, body: CancelInput):

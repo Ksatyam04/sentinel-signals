@@ -39,3 +39,7 @@ A release evaluation reserves canonical holdout groups in the transaction that q
 ## S08 pins inference to an activation and persists replay publication
 
 The submission transaction pins the current activation so a later promotion cannot mix models within one batch. Each paced publication commits the prediction, progress and job event together. Final publication also records job success under the same lease in the same transaction. A replacement worker resumes the committed source-key prefix and honors the interval measured from the last application publication. Model explanations persist with their prediction so refresh, reconnect and promotion preserve their association. [Serving design](docs/local-inference.md)
+
+## S09 keeps acknowledgement and annotation acceptance separate
+
+A rerun can make a new prediction for a cycle that already has inspection evidence. Storing one label on each prediction would duplicate that evidence and could produce conflicting accepted targets for the same cycle. Acknowledgement stays on the specific prediction. The accepted label is a reviewed annotation on the persisted cycle, with an immutable source and an explicit correction chain. The existing tenant event lock serializes decisions with their audit and idempotency records. [Review design and verification](docs/annotation-review.md)

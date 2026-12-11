@@ -26,6 +26,8 @@ Batch mode publishes all predictions together after scoring. Paced mode publishe
 
 Each publication and the corresponding job progress and SSE event share a database transaction fenced by the current lease token and expiry. The final publication also commits the job's success in that transaction, so a later cancellation cannot relabel a fully published run. After lease loss, the next worker verifies and resumes after the committed prefix of cycles and honors the last publication time. Cancellation preserves already committed predictions and halts at the next worker checkpoint. Browser pause holds the displayed page while the job and its progress remain active. Refresh or reconnect fetches the persisted batch, current job and paginated predictions again.
 
+Select **Open prediction review** from a result to see its recorded acknowledgement and cycle-level label history. [Review workflow](annotation-review.md)
+
 ## Verification commands
 
 Build with `npm.cmd run build`, then run `python -m scripts.project inference-test --browser` for the browser and native database workflow. Run `python -m scripts.project inference-test` for the API and worker checks alone. The suite uses generated samples, ordinary runtime credentials and a disposable schema on the existing PostgreSQL service. Test captures and run receipts stay in ignored local storage.

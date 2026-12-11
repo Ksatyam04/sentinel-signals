@@ -20,13 +20,13 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button, input, select, summary { min-height: 44px; }
 a { color: var(--blue); text-underline-offset: 3px; }
 a:hover { color: #173ba6; }
 :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
-button, input, select, summary { color: var(--ink); }
-button, input, select {
+button, input, select, textarea, summary { color: var(--ink); }
+button, input, select, textarea {
   border: 1px solid var(--control);
   border-radius: 6px;
   background: var(--surface);
@@ -36,7 +36,7 @@ button, summary, select { cursor: pointer; }
 button:hover:not(:disabled), summary:hover { background: #eff6ff; }
 button:disabled { color: var(--muted); background: #f1f5f9; cursor: default; }
 label, .field { display: grid; gap: 4px; font-size: .875rem; font-weight: 600; min-width: 0; }
-label input, .field select { font-size: .9375rem; font-weight: 400; }
+label input, label textarea, .field select { font-size: .9375rem; font-weight: 400; }
 code { font-family: ui-monospace, Consolas, monospace; font-size: .875em; overflow-wrap: anywhere; }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: 1.75rem; line-height: 1.25; letter-spacing: -.025em; }
@@ -152,7 +152,8 @@ h3 { font-size: 1rem; }
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   border: 0; padding: 0; margin: 16px 0 0; min-inline-size: 0;
 }
-.workflow-form input, .workflow-form select { width: 100%; min-width: 0; }
+.workflow-form input, .workflow-form select, .workflow-form textarea { width: 100%; min-width: 0; }
+.workflow-form textarea { resize: vertical; }
 .workflow-form button { justify-self: start; }
 .workflow-form .form-note { grid-column: 1 / -1; grid-row: auto; font-size: .875rem; }
 .workflow-form [role="alert"] { margin-top: 12px; }
@@ -272,8 +273,36 @@ h3 { font-size: 1rem; }
 .inference-prediction[open] > summary span::before { content: '− '; }
 .inference-prediction > div { padding-block-end: 0.9rem; }
 .inference-pages { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-block-start: 1rem; }
+.review-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
+.review-layout > div { min-width: 0; }
+.review-layout > div > :first-child { margin-block-start: 0; }
+.review-record { overflow-wrap: anywhere; }
+.review-list { list-style: none; padding: 0; margin-block: 1rem 0; }
+.review-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, .75fr) minmax(0, .75fr) minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: .75rem;
+  padding: .75rem 0;
+  border-top: 1px solid var(--divider);
+  overflow-wrap: anywhere;
+}
+.review-provenance { margin-block: .75rem; }
+.review-provenance p, .review-provenance dd { white-space: pre-wrap; }
+.review-annotation {
+  padding: .85rem;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+}
+.review-annotation dl { margin: .75rem 0 0; }
+.review-annotation dt { color: var(--muted); font-size: .875rem; font-weight: 600; }
+.review-annotation dd { margin: 0 0 .55rem; }
+.review-annotation .workflow-form { margin: .75rem 0 0; }
 @media (max-width: 1100px) {
-  .inference-layout { grid-template-columns: 1fr; }
+  .inference-layout, .review-layout { grid-template-columns: 1fr; }
+}
+@media (max-width: 850px) {
+  .review-list li { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .25rem .75rem; }
+  .review-list li > :first-child, .review-list li > :last-child { grid-column: 1 / -1; }
 }
 @media (max-width: 540px) {
   .inference-feature-list li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.25rem 0.75rem; }

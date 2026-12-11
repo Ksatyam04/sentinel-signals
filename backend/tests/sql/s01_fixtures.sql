@@ -81,8 +81,8 @@ BEGIN
         VALUES (tenant, tenant, tenant, tenant, tenant, tenant, 'batch', true, '{}');
         INSERT INTO sentinel_predictions(id, tenant_id, batch_id, dataset_id, cycle_id, predicted_class, probabilities)
         VALUES (tenant, tenant, tenant, tenant, tenant, 0, '{}');
-        INSERT INTO sentinel_label_requests(id, tenant_id, prediction_id, question, requested_by)
-        VALUES (tenant, tenant, tenant, 'S01 synthetic fixture', owner_id);
+        INSERT INTO sentinel_label_requests(id, tenant_id, prediction_id, cycle_id, question, requested_by)
+        VALUES (tenant, tenant, tenant, tenant, 'S01 synthetic fixture', owner_id);
         INSERT INTO sentinel_annotations(tenant_id, cycle_id, label_request_id, target, source, notes, submitted_by)
         VALUES (tenant, tenant, tenant, 0, 'fixture', 'Synthetic fixture stays submitted', owner_id);
         INSERT INTO sentinel_monitoring_runs(tenant_id, batch_id, reference_model_id, job_id, simulation)

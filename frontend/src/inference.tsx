@@ -44,13 +44,19 @@ interface Explanation {
   limitations: string[];
 }
 
-interface Prediction {
+export interface Prediction {
   id: string;
+  batch_id: string;
   source_cycle_key: string;
   predicted_class: number;
   probabilities: number[];
   explanation: Explanation | null;
   scope_warning: string | null;
+  simulation: boolean;
+  accepted_label: number | null;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  acknowledgement_note: string | null;
   created_at: string;
 }
 
@@ -60,7 +66,7 @@ export interface PredictionPage {
 }
 
 const modes = { batch: 'Batch inference', paced_replay: 'Paced local replay' };
-const classes = ['0 · None', '1 · Weak', '2 · Severe'];
+export const classes = ['0 · None', '1 · Weak', '2 · Severe'];
 const methods = {
   logistic_score_contribution: 'Logistic score contributions',
   perturbation_sensitivity: 'Forest perturbation sensitivity',
@@ -166,10 +172,18 @@ export function InferenceSelection({ base, assets, datasets, selectBatch }: {
 }
 
 function PredictionDetails({ prediction }: { prediction: Prediction }) {
-  const { explanation } = prediction;
   return <details className="inference-prediction">
     <summary><span>Cycle <code>{prediction.source_cycle_key}</code></span><strong>{classes[prediction.predicted_class]}</strong></summary>
     <div>
+      <PredictionEvidence prediction={prediction} />
+      <Link to={`/review?prediction=${prediction.id}`}>Open prediction review</Link>
+    </div>
+  </details>;
+}
+
+export function PredictionEvidence({ prediction }: { prediction: Prediction }) {
+  const { explanation } = prediction;
+  return <>
       <p className="muted">Published by this app <time dateTime={prediction.created_at}>
         {date.format(new Date(prediction.created_at))}
       </time></p>
@@ -190,8 +204,7 @@ function PredictionDetails({ prediction }: { prediction: Prediction }) {
           </li>)}
         </ul>}
       </>}
-    </div>
-  </details>;
+  </>;
 }
 
 export function BatchDetails({ batch, job, predictions, asset, dataset, back, next, previous }: {

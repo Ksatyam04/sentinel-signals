@@ -883,8 +883,9 @@ paths:
   /api/v1/tenants/{tenant_id}/predictions/{prediction_id}/acknowledgements:
     post:
       operationId: acknowledgePrediction
-      summary: Record seen status without inventing ground truth
-      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+      summary: Mark a prediction as seen
+      description: 'Minimum role: editor. Records the actor, time and note on the prediction.
+        Leaves accepted labels unchanged. A second acknowledgement with a new key returns 409.
         Mutation replay rechecks authorization.'
       parameters:
       - $ref: '#/components/parameters/TenantId'
@@ -930,8 +931,8 @@ paths:
     post:
       operationId: requestLabel
       summary: Ask for a source-backed human label
-      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
-        Mutation replay rechecks authorization.'
+      description: 'Minimum role: editor. Allows one active request per persisted cycle across predictions.
+        A new request after acceptance can propose a correction. Mutation replay rechecks authorization.'
       parameters:
       - $ref: '#/components/parameters/TenantId'
       - $ref: '#/components/parameters/PredictionId'
@@ -956,10 +957,20 @@ paths:
     get:
       operationId: listLabelRequests
       summary: List annotation tasks
-      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
-        Mutation replay rechecks authorization.'
+      description: 'Minimum role: viewer. Lists requests in descending creation order within the tenant.'
       parameters:
       - $ref: '#/components/parameters/TenantId'
+      - name: prediction_id
+        in: query
+        description: Include requests for the prediction's persisted cycle, including requests from other runs of that same cycle.
+        schema:
+          type: string
+          format: uuid
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum: [open, submitted, resolved, cancelled]
       - $ref: '#/components/parameters/Cursor'
       - $ref: '#/components/parameters/Limit'
       responses:
@@ -972,6 +983,24 @@ paths:
         default:
           $ref: '#/components/responses/ProblemResponse'
   /api/v1/tenants/{tenant_id}/label-requests/{label_request_id}/annotations:
+    get:
+      operationId: listAnnotations
+      summary: List current and historical annotations for a label request
+      description: 'Minimum role: viewer. Lists tenant-scoped records in descending creation order.'
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/LabelRequestId'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: An annotation history page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnotationPage'
+        default:
+          $ref: '#/components/responses/ProblemResponse'
     post:
       operationId: submitAnnotation
       summary: Submit a label with provenance
@@ -1001,7 +1030,9 @@ paths:
     post:
       operationId: reviewAnnotation
       summary: Accept or reject an annotation separately
-      description: 'Minimum role: editor. All resource lookups are tenant-scoped.
+      description: 'Minimum role: editor. A decision requires a reason. Rejection reopens the request.
+        Acceptance resolves the request and makes the submitted class the current accepted label for the cycle.
+        A previously accepted annotation keeps its provenance and points to the replacement.
         Mutation replay rechecks authorization.'
       parameters:
       - $ref: '#/components/parameters/TenantId'
@@ -2883,6 +2914,9 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Explanation'
           - type: 'null'
+        acknowledged_by:
+          type: [string, 'null']
+          format: uuid
         acknowledged_at:
           anyOf:
           - type: string
@@ -2894,6 +2928,7 @@ components:
             maxLength: 2000
           - type: 'null'
         accepted_label:
+          description: Current human-reviewed label for the persisted cycle, if any.
           anyOf:
           - type: integer
             enum:
@@ -2919,6 +2954,7 @@ components:
       - probabilities
       - scope_warning
       - explanation
+      - acknowledged_by
       - acknowledged_at
       - acknowledgement_note
       - accepted_label
@@ -2952,9 +2988,15 @@ components:
         prediction_id:
           type: string
           format: uuid
+        cycle_id:
+          type: string
+          format: uuid
         question:
           type: string
           maxLength: 2000
+        requested_by:
+          type: string
+          format: uuid
         status:
           type: string
           enum:
@@ -2968,7 +3010,9 @@ components:
       required:
       - id
       - prediction_id
+      - cycle_id
       - question
+      - requested_by
       - status
       - created_at
     AnnotationInput:
@@ -3003,7 +3047,7 @@ components:
           type: string
           format: uuid
         label_request_id:
-          type: string
+          type: [string, 'null']
           format: uuid
         target:
           type: integer
@@ -3025,11 +3069,26 @@ components:
           - accepted
           - rejected
           - superseded
+        submitted_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        reviewed_by:
+          type: [string, 'null']
+          format: uuid
         reviewed_at:
           anyOf:
           - type: string
             format: date-time
           - type: 'null'
+        review_reason:
+          type: [string, 'null']
+          maxLength: 2000
+        superseded_by_annotation_id:
+          type: [string, 'null']
+          format: uuid
       required:
       - id
       - cycle_id
@@ -3038,7 +3097,24 @@ components:
       - source
       - notes
       - status
+      - submitted_by
+      - created_at
+      - reviewed_by
       - reviewed_at
+      - review_reason
+      - superseded_by_annotation_id
+    AnnotationPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Annotation'
+        next_cursor:
+          type: [string, 'null']
+          format: uuid
+      required: [items, next_cursor]
     AnnotationReview:
       type: object
       additionalProperties: false

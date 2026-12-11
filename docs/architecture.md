@@ -8,7 +8,7 @@ The same-origin health client builds to `dist/health.mjs`. Vite proxies `/health
 
 ## PostgreSQL migrations
 
-`python -m scripts.project migrate` runs one transaction on the configured local database under the migration login. An advisory lock serializes migrations within the target schema. On an empty schema the command applies shared core, domain DDL, authorization migration 0002, validation migration 0003, registry migration 0004 and inference migration 0005 in sequence. It checks the provisioner's shared and domain hashes before adopting an existing baseline. A project-owned ledger tracks each source hash. The integration suites create uniquely named schemas inside `sentinel_dev`, grant runtime usage, load synthetic fixtures and remove the schemas when the checks finish. [Inference migration](../migrations/0005_local_inference.sql)
+`python -m scripts.project migrate` runs one transaction on the configured local database under the migration login. An advisory lock serializes migrations within the target schema. On an empty schema the command applies shared core, domain DDL, then migrations 0002 through 0006 in sequence. It checks the provisioner's shared and domain hashes before adopting an existing baseline. A project-owned ledger tracks each source hash. The integration suites create uniquely named schemas inside `sentinel_dev`, grant runtime usage, load synthetic fixtures and remove the schemas when the checks finish. [Annotation review migration](../migrations/0006_annotation_review.sql)
 
 ## Authorization
 
@@ -25,6 +25,10 @@ Route code selects the capability and calls the gateway with bound parameters be
 ## Serving and paced local replay
 
 The editor submission transaction checks compatibility and pins the asset's current frozen deployment. A supervised child checks the archive hash and computes native features and predictions with the frozen numerical state. The leased worker publishes either a transaction containing the full batch or one completed replay cycle per transaction. PostgreSQL stores the last publication time, the unique batch/cycle identity and job progress. Job events commit with each publication, including the success event with the final prediction, so the UI can refetch durable state on reconnect. [Inference and replay](local-inference.md)
+
+## Prediction review
+
+Acknowledgement belongs to a prediction. Human labels and their request history belong to its persisted cycle, so rerunning inference on that cycle shares the review history. Submissions start pending. A separate decision records the reviewer, time and reason. Acceptance resolves the request, and any previously accepted annotation points to its replacement. Tenant-scoped composite foreign keys enforce cycle identity, while an annotation trigger guards provenance. Each review write commits its idempotency receipt, audit event and tenant refresh event together. [Review workflow and storage](annotation-review.md)
 
 ## Offline archive validation
 

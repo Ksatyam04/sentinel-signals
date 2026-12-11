@@ -56,6 +56,8 @@ Measured monitoring is computed from real validated uploads and prediction recor
 
 Performance monitoring requires accepted human labels and reports label source, delay and class coverage. Unlabeled confidence or predicted-class mix is not measured accuracy. App ingestion dates can organize activity; they do not supply missing sensor chronology. Noise injection, channel removal and synthetic drift experiments run in a separate simulation scope and never enter actual-monitoring totals.
 
+S09 keeps operational annotations separate from archive source targets and release outcomes. Acknowledgement and pending submissions leave the current operational label untouched. A separate human decision accepts an annotation for precisely one persisted cycle. Corrections retain their source, submitter and review history. Fixture acceptance verifies the workflow with generated records. Release evaluation uses its frozen source targets and exposure ledger. [Annotation review](docs/annotation-review.md)
+
 ## Required evidence
 
 Keep a dataset card, model card, source/split manifests, configuration ledger, development comparisons, final or exploratory evaluation status, three real error analyses, one feature ablation and serving/batch parity checks. Publish actual negative results. A model that loses to the baseline is still a valid experiment. Do not invent minimum accuracy, advance-warning, downtime-saving or fleet-generalization claims. CI runs tiny fixed fixtures; full dataset training runs locally only on explicit bounded jobs.

@@ -67,6 +67,7 @@ type WorkbenchProps =
     cancelForm: ReactNode;
     registry: ReactNode;
     inference: ReactNode;
+    review: ReactNode;
   };
 
 function Brand() {
@@ -286,7 +287,7 @@ export function Workbench(props: WorkbenchProps) {
             <Route path="/experiments" element={placeholder('Experiment results will appear after a development run completes.')} />
             <Route path="/models" element={live?.registry ?? placeholder('Sign in to inspect the model registry.')} />
             <Route path="/inference" element={live?.inference ?? placeholder('Sign in to inspect inference batches.')} />
-            <Route path="/review" element={placeholder('Predictions awaiting review and submitted human annotations will appear here.')} />
+            <Route path="/review" element={live?.review ?? placeholder('Sign in to review saved predictions.')} />
             <Route path="/monitoring" element={placeholder('Batch measurements will appear after processing. Performance requires accepted human labels.')} />
             <Route path="/jobs" element={<ReadPanel state={source?.jobs ?? disconnected}>{jobs => <JobList jobs={jobs} />}</ReadPanel>} />
             <Route path="/jobs/:jobId" element={<>

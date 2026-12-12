@@ -41,9 +41,9 @@ def race(first, second):
         return left.result(), right.result()
 
 
-def feature_and_split(store, api, base, dataset, name, seed_value):
+def feature_and_split(store, api, base, dataset, name, seed_value, *, profile="low_memory_v1"):
     feature = api.call(f"{base}/datasets/{dataset}/features", 202, key=f"{name}-extract", payload={
-        "extractor_version": EXTRACTOR_VERSION, "profile": "low_memory_v1",
+        "extractor_version": EXTRACTOR_VERSION, "profile": profile,
     })
     work(store, once=True)
     assert_job(api, base, feature, "succeeded")

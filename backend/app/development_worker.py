@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 
 from backend.app.compatibility import CHANNEL_BY_ID
 from backend.app.experiment_artifacts import finalize, read_json, write_json
-from backend.app.experiment_config import EVALUATION_KIND, EXPERIMENT_KIND, FEATURE_KIND, INFERENCE_KIND
+from backend.app.experiment_config import EVALUATION_KIND, EXPERIMENT_KIND, FEATURE_KIND, INFERENCE_KIND, MONITORING_KIND
 from backend.app.experiment_store import (
     check_lineage, dataset_input, feature_input, feature_spec, label_source, split_input,
 )
@@ -24,9 +24,10 @@ from backend.app.validation_store import MIB, Problem
 from backend.app.worker import HEARTBEAT_SECONDS, LEASE_SECONDS, finish_attempt, scope
 from scripts.runtime import ROOT
 
-KINDS = (FEATURE_KIND, EXPERIMENT_KIND, EVALUATION_KIND, INFERENCE_KIND)
+KINDS = (FEATURE_KIND, EXPERIMENT_KIND, EVALUATION_KIND, INFERENCE_KIND, MONITORING_KIND)
 RUN_STAGES = {FEATURE_KIND: "Extracting native features", EXPERIMENT_KIND: "Fitting development candidates",
-              EVALUATION_KIND: "Scoring frozen holdout bundle", INFERENCE_KIND: "Scoring validated cycles"}
+              EVALUATION_KIND: "Scoring frozen holdout bundle", INFERENCE_KIND: "Scoring validated cycles",
+              MONITORING_KIND: "Comparing batch and reference samples"}
 
 
 @dataclass(frozen=True)
@@ -45,9 +46,8 @@ class ChildNotReaped(RuntimeError):
 
 
 def transition(conn, lease, status, *, completed=0, total=None, error=None, result=None):
-    action = "Release evaluation" if lease.kind == EVALUATION_KIND else "Development work"
-    if lease.kind == INFERENCE_KIND:
-        action = "Inference"
+    action = {EVALUATION_KIND: "Release evaluation", INFERENCE_KIND: "Inference",
+              MONITORING_KIND: "Monitoring report"}.get(lease.kind, "Development work")
     stages = {"succeeded": f"{action} complete", "failed": f"{action} failed",
               "cancelled": f"{action} cancelled", "dead_letter": f"{action} lease expired"}
     detail = {"stage": stages[status], "completed_items": completed, "total_items": total}
@@ -230,7 +230,8 @@ def supervise(store, lease, workspace, deadline, total, threads, *, completed=0)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PG")}
     env.update(OPENBLAS_NUM_THREADS=str(threads), OMP_NUM_THREADS=str(threads),
                MKL_NUM_THREADS=str(threads), BLIS_NUM_THREADS=str(threads))
-    prefix = {EVALUATION_KIND: "EVALUATION", INFERENCE_KIND: "INFERENCE"}.get(lease.kind, "DEVELOPMENT")
+    prefix = {EVALUATION_KIND: "EVALUATION", INFERENCE_KIND: "INFERENCE",
+              MONITORING_KIND: "MONITORING"}.get(lease.kind, "DEVELOPMENT")
     timeout = f"{prefix}_TIMEOUT"
     if monotonic() >= deadline:
         return timeout
@@ -349,6 +350,9 @@ def save_experiment(conn, lease, dataset, split, report, artifacts):
 
 
 def run_job(store, lease):
+    if lease.kind == MONITORING_KIND:
+        from backend.app.monitoring_worker import run_monitoring
+        return run_monitoring(store, lease)
     if lease.kind == INFERENCE_KIND:
         from backend.app.inference_worker import run_inference
         return run_inference(store, lease)

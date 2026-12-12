@@ -807,6 +807,10 @@ paths:
         in: query
         schema:
           type: boolean
+      - name: completed
+        in: query
+        description: Restrict the results to successfully completed batches.
+        schema: {type: boolean, default: false}
       responses:
         '200':
           description: Successful response
@@ -1090,8 +1094,10 @@ paths:
       - $ref: '#/components/parameters/Limit'
       - name: simulation
         in: query
+        description: Select the measured or simulation report history.
         schema:
           type: boolean
+          default: false
       responses:
         '200':
           description: Successful response
@@ -1104,7 +1110,7 @@ paths:
   /api/v1/tenants/{tenant_id}/monitoring-runs/{monitoring_id}:
     get:
       operationId: getMonitoring
-      summary: Read real monitoring results
+      summary: Read a saved measured or simulation report
       description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
         Mutation replay rechecks authorization.'
       parameters:
@@ -3141,6 +3147,11 @@ components:
         reference_model_id:
           type: string
           format: uuid
+          description: Frozen model whose development partition provides the reference sample.
+        perturbation:
+          type: [string, 'null']
+          enum: [ps1_mean_offset_1_bar, null]
+          description: Optional simulation-only offset to the PS1 mean feature for a compatible reference, without rescoring predictions.
       required:
       - batch_id
       - reference_model_id
@@ -3151,9 +3162,11 @@ components:
         feature:
           type: string
           maxLength: 120
+        unit: {type: string}
         batch_count:
-          type: integer
+          type: [integer, 'null']
           minimum: 0
+          description: Null when the batch schema is incompatible with the selected reference.
         reference_count:
           type: integer
           minimum: 0
@@ -3162,9 +3175,17 @@ components:
           - type: number
           - type: 'null'
         batch_missing_fraction:
-          type: number
+          type: [number, 'null']
         reference_missing_fraction:
-          type: number
+          type: [number, 'null']
+        histogram:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [edges, batch, reference]
+          properties:
+            edges: {type: array, items: {type: number}}
+            batch: {type: array, items: {type: integer, minimum: 0}}
+            reference: {type: array, items: {type: integer, minimum: 0}}
         status:
           type: string
           enum:
@@ -3173,16 +3194,95 @@ components:
           - incompatible
       required:
       - feature
+      - unit
       - batch_count
       - reference_count
       - ks_statistic
       - batch_missing_fraction
       - reference_missing_fraction
+      - histogram
       - status
+    MonitoringAccuracy:
+      type: object
+      additionalProperties: false
+      required: [accuracy, correct_count, cycle_count, macro_f1, balanced_accuracy, class_metrics, confusion_matrix, warnings]
+      properties:
+        accuracy: {type: number, minimum: 0, maximum: 1}
+        correct_count: {type: integer, minimum: 0}
+        cycle_count: {type: integer, minimum: 1}
+        macro_f1: {type: number, minimum: 0, maximum: 1}
+        balanced_accuracy: {type: number, minimum: 0, maximum: 1}
+        class_metrics:
+          type: array
+          items: {$ref: '#/components/schemas/ClassMetric'}
+        confusion_matrix:
+          type: array
+          items: {type: array, items: {type: integer, minimum: 0}}
+        warnings: {type: array, items: {type: string}}
+    MonitoringLabelCoverage:
+      type: [object, 'null']
+      additionalProperties: false
+      required: [as_of, fraction, median_review_seconds, sources]
+      properties:
+        as_of: {type: string, format: date-time}
+        fraction: {type: [number, 'null'], minimum: 0, maximum: 1}
+        median_review_seconds: {type: [number, 'null']}
+        sources:
+          type: array
+          items:
+            type: object
+            required: [source, count]
+            properties:
+              source: {type: string}
+              count: {type: integer, minimum: 1}
+    MonitoringQuality:
+      type: [object, 'null']
+      additionalProperties: false
+      required: [accepted_cycles, quarantined_cycles, prediction_count, quarantined_fraction, predicted_class_counts,
+                 submitted_at, finished_at, runtime_seconds, error_attempt_count, mode]
+      properties:
+        accepted_cycles: {type: integer, minimum: 0}
+        quarantined_cycles: {type: integer, minimum: 0}
+        prediction_count: {type: integer, minimum: 0}
+        quarantined_fraction: {type: number, minimum: 0, maximum: 1}
+        predicted_class_counts: {type: array, items: {type: integer, minimum: 0}, minItems: 3, maxItems: 3}
+        submitted_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        runtime_seconds: {type: [number, 'null']}
+        error_attempt_count: {type: integer, minimum: 0}
+        mode: {type: string, enum: [batch, paced_replay]}
+    MonitoringReference:
+      type: [object, 'null']
+      additionalProperties: false
+      required: [feature_profile, extractor_version, validation_scope, cycle_count, split_sha256, feature_sha256,
+                 source_sha256, model_sha256, minimum_comparison_cycles, compatibility_codes]
+      properties:
+        feature_profile: {type: string}
+        extractor_version: {type: string}
+        validation_scope: {type: string}
+        cycle_count: {type: integer, minimum: 1}
+        split_sha256: {type: string}
+        feature_sha256: {type: string}
+        source_sha256: {type: string}
+        model_sha256: {type: string, description: Frozen model configuration digest.}
+        minimum_comparison_cycles: {type: integer, minimum: 1}
+        compatibility_codes: {type: array, items: {type: string}}
     MonitoringRun:
       type: object
       additionalProperties: false
       properties:
+        asset_id: {type: string, format: uuid}
+        dataset_id: {type: string, format: uuid}
+        served_model_id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        job_status:
+          type: string
+          enum: [queued, running, succeeded, failed, cancelled, dead_letter]
+        error_code: {type: [string, 'null']}
+        perturbation: {type: [string, 'null'], enum: [ps1_mean_offset_1_bar, null]}
+        quality: {$ref: '#/components/schemas/MonitoringQuality'}
+        reference: {$ref: '#/components/schemas/MonitoringReference'}
+        label_coverage: {$ref: '#/components/schemas/MonitoringLabelCoverage'}
         id:
           type: string
           format: uuid
@@ -3202,11 +3302,12 @@ components:
           items:
             $ref: '#/components/schemas/DistributionMetric'
         accepted_label_count:
-          type: integer
+          type: [integer, 'null']
           minimum: 0
+          description: Null for unfinished or simulation reports.
         label_backed_metrics:
           anyOf:
-          - $ref: '#/components/schemas/Metrics'
+          - $ref: '#/components/schemas/MonitoringAccuracy'
           - type: 'null'
         limitations:
           type: array
@@ -3215,6 +3316,16 @@ components:
             maxLength: 1000
       required:
       - id
+      - asset_id
+      - dataset_id
+      - served_model_id
+      - created_at
+      - job_status
+      - error_code
+      - perturbation
+      - quality
+      - reference
+      - label_coverage
       - batch_id
       - reference_model_id
       - job_id

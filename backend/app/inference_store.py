@@ -166,7 +166,7 @@ PREDICTIONS = """
 
 
 def read_records(conn, tenant, relation, *, record=None, cursor=None, limit=25,
-                 asset=None, simulation=None, batch=None, acknowledged=None):
+                 asset=None, simulation=None, batch=None, acknowledged=None, completed=False):
     predictions = relation == "predictions"
     source, alias = (PREDICTIONS, "p") if predictions else (BATCHES, "b")
     where = [f"{alias}.tenant_id = %s"]
@@ -184,6 +184,9 @@ def read_records(conn, tenant, relation, *, record=None, cursor=None, limit=25,
         if value is not None:
             where.append(f"{field} = %s")
             inputs.append(value)
+    if completed:
+        where.append("""EXISTS (SELECT FROM job_runs j
+                         WHERE (j.tenant_id, j.id) = (b.tenant_id, b.job_id) AND j.status = 'succeeded')""")
     order = f"{alias}.created_at"
     if batch is not None:
         order = "COALESCE(p.ordinal, 0)"

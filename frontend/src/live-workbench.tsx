@@ -3,6 +3,8 @@ import { Link, useLocation, useMatch, useSearchParams } from 'react-router-dom';
 import { JobBadge, JobProgress } from './job-progress';
 import { BatchDetails, BatchHistory, InferenceSelection } from './inference';
 import type { Batch, Prediction, PredictionPage } from './inference';
+import { MonitoringForm, MonitoringHistory, MonitoringReport } from './monitoring';
+import type { MonitoringRun } from './monitoring';
 import { ModelRegistry } from './model-registry';
 import type { Deployment, Evaluation, RegistryModel, RegistrySplit } from './model-registry';
 import { AnnotationRecord, PredictionList, RequestHeader, RequestLabel, ReviewEvidence, ReviewPages,
@@ -109,6 +111,61 @@ interface ReviewProps {
   revision: number;
   refresh: () => void;
   onExpired: () => void;
+}
+
+function MonitoringWorkspace({ base, canWrite, revision, refresh, onExpired, simulation }: ReviewProps & {
+  simulation: boolean;
+}) {
+  const [query, setQuery] = useSearchParams();
+  const [cursors, setCursors] = useState<string[]>([]);
+  const path = `${base}/monitoring-runs`;
+  const scope = `simulation=${simulation}`;
+  const cursor = cursors.at(-1);
+  const reports = useRead<Page<MonitoringRun>>(`${path}?${scope}${cursor ? `&cursor=${cursor}` : ''}`,
+    revision, onExpired, record);
+  const id = query.get('report') ?? available(reports)?.items[0]?.id;
+  const report = useRead<MonitoringRun>(id ? `${path}/${encodeURIComponent(id)}` : null, revision, onExpired, record);
+  const jobId = available(report)?.simulation === simulation ? available(report)?.job_id : undefined;
+  const job = useRead<Job>(jobId ? `${base}/jobs/${jobId}` : null, revision, onExpired, record);
+  const assets = useRead<Asset[]>(canWrite ? `${base}/assets` : null, revision, onExpired, records);
+  const datasets = useRead<Dataset[]>(canWrite ? `${base}/datasets` : null, revision, onExpired, records);
+  const batches = useRead<Batch[]>(canWrite ? `${base}/inference-batches?${scope}&completed=true` : null,
+    revision, onExpired, records);
+  const models = useRead<RegistryModel[]>(canWrite ? `${base}/models` : null, revision, onExpired, records);
+  const select = (reportId: string) => setQuery({ simulation: String(simulation), report: reportId });
+
+  return <>
+    <nav className="monitoring-tabs" aria-label="Monitoring scope">
+      <Link to="/monitoring" aria-current={simulation ? undefined : 'page'}>Measured monitoring</Link>
+      <Link to="/monitoring?simulation=true" aria-current={simulation ? 'page' : undefined}>Simulation reports</Link>
+    </nav>
+    {simulation && <p className="notice scope-note"><strong>Simulation only.</strong> These reports are excluded from measured totals.</p>}
+    <div className="inference-layout">
+      <div className="inference-controls">
+        <ReadPanel state={reports}>{page => <>
+          <MonitoringHistory page={page} selected={id} select={select} />
+          <ReviewPages cursors={cursors} setCursors={next => {
+            setCursors(next);
+            setQuery({ simulation: String(simulation) });
+          }} next={page.next_cursor} name="reports" />
+        </>}</ReadPanel>
+        {canWrite && <ReadPanel state={batches}>{rows => <ReadPanel state={models}>{versions =>
+          <MonitoringForm path={path} batches={rows} models={versions} assets={available(assets) ?? []}
+            datasets={available(datasets) ?? []} simulation={simulation} queued={reportId => {
+              setCursors([]);
+              select(reportId);
+              refresh();
+            }} />
+        }</ReadPanel>}</ReadPanel>}
+      </div>
+      <div className="inference-results">
+        {id && <ReadPanel state={report}>{item => item.simulation === simulation
+          ? <MonitoringReport key={item.id} report={item} job={job} />
+          : <p className="notice">Open this report in its <Link to={`/monitoring?simulation=${item.simulation}&report=${item.id}`}>
+            {item.simulation ? 'simulation' : 'measured'} view</Link>.</p>}</ReadPanel>}
+      </div>
+    </div>
+  </>;
 }
 
 function RequestAnnotations({ base, canWrite, revision, refresh, onExpired, request }: ReviewProps & {
@@ -394,11 +451,15 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
       onExpired={onExpired} refresh={refresh} />}
     review={listRoute === '/review' && <ReviewWorkspace base={base} canWrite={canWrite} revision={revision}
       onExpired={onExpired} refresh={refresh} />}
-    cancelForm={canWrite && jobId && ['validate_dataset', 'inference_batch'].includes(available(job)?.kind ?? '') &&
+    monitoring={listRoute === '/monitoring' && <MonitoringWorkspace key={String(registryQuery.get('simulation') === 'true')}
+      base={base} canWrite={canWrite} revision={revision} onExpired={onExpired} refresh={refresh}
+      simulation={registryQuery.get('simulation') === 'true'} />}
+    cancelForm={canWrite && jobId && ['validate_dataset', 'inference_batch', 'monitoring_run'].includes(available(job)?.kind ?? '') &&
       !available(job)?.cancel_requested &&
       ['queued', 'running'].includes(available(job)?.status ?? '') &&
       <CancelJob key={jobId} path={`${base}/jobs/${encodeURIComponent(jobId)}/cancel`}
-        action={available(job)?.kind === 'inference_batch' ? 'inference' : 'validation'} refresh={refresh} />} />;
+        action={available(job)?.kind === 'monitoring_run' ? 'monitoring' :
+          available(job)?.kind === 'inference_batch' ? 'inference' : 'validation'} refresh={refresh} />} />;
 }
 
 export function LiveWorkbench() {

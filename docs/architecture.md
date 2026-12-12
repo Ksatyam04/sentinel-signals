@@ -8,7 +8,7 @@ The same-origin health client builds to `dist/health.mjs`. Vite proxies `/health
 
 ## PostgreSQL migrations
 
-`python -m scripts.project migrate` runs one transaction on the configured local database under the migration login. An advisory lock serializes migrations within the target schema. On an empty schema the command applies shared core, domain DDL, then migrations 0002 through 0006 in sequence. It checks the provisioner's shared and domain hashes before adopting an existing baseline. A project-owned ledger tracks each source hash. The integration suites create uniquely named schemas inside `sentinel_dev`, grant runtime usage, load synthetic fixtures and remove the schemas when the checks finish. [Annotation review migration](../migrations/0006_annotation_review.sql)
+`python -m scripts.project migrate` runs one transaction on the configured local database under the migration login. An advisory lock serializes migrations within the target schema. On an empty schema the command applies shared core, domain DDL, then migrations 0002 through 0007 in sequence. It checks the provisioner's shared and domain hashes before adopting an existing baseline. A project-owned ledger tracks each source hash. The integration suites create uniquely named schemas inside `sentinel_dev`, grant runtime usage, load synthetic fixtures and remove the schemas when the checks finish. [Monitoring migration](../migrations/0007_monitoring.sql)
 
 ## Authorization
 
@@ -29,6 +29,10 @@ The editor submission transaction checks compatibility and pins the asset's curr
 ## Prediction review
 
 Acknowledgement belongs to a prediction. Human labels and their request history belong to its persisted cycle, so rerunning inference on that cycle shares the review history. Submissions start pending. A separate decision records the reviewer, time and reason. Acceptance resolves the request, and any previously accepted annotation points to its replacement. Tenant-scoped composite foreign keys enforce cycle identity, while an annotation trigger guards provenance. Each review write commits its idempotency receipt, audit event and tenant refresh event together. [Review workflow and storage](annotation-review.md)
+
+## Monitoring snapshots
+
+The monitoring job pins a completed inference batch and the selected frozen reference model. A composite foreign key ties report scope to the persisted batch. The worker snapshots prediction and review records in PostgreSQL and computes unit-labeled distributions in a supervised child outside the database transaction. It verifies input hashes and uses the reference model's development assignments to select the sample. The parent publishes the report and a job success event together under the current lease. The browser reloads report state on job events and on polling fallback. [Monitoring methods and verification](monitoring.md)
 
 ## Offline archive validation
 

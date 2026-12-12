@@ -29,6 +29,10 @@ def write_features(path, batch):
 
 def read_features(store, tenant, record):
     path = read_artifact(store, tenant, record["artifact_file_id"], record["file_sha256"], "parquet")
+    return read_feature_file(path, record)
+
+
+def read_feature_file(path, record):
     profile = record["configuration"]["profile"]
     columns = feature_columns(profile, record["extractor_version"])
     schema = arrow_schema(columns).with_metadata({

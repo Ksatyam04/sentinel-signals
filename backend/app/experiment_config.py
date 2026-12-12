@@ -9,6 +9,7 @@ FEATURE_KIND = "extract_features"
 EXPERIMENT_KIND = "development_experiment"
 EVALUATION_KIND = "release_evaluation"
 INFERENCE_KIND = "inference_batch"
+MONITORING_KIND = "monitoring_run"
 
 
 class Input(BaseModel):

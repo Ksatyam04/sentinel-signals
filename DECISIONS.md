@@ -43,3 +43,7 @@ The submission transaction pins the current activation so a later promotion cann
 ## S09 keeps acknowledgement and annotation acceptance separate
 
 A rerun can make a new prediction for a cycle that already has inspection evidence. Storing one label on each prediction would duplicate that evidence and could produce conflicting accepted targets for the same cycle. Acknowledgement stays on the specific prediction. The accepted label is a reviewed annotation on the persisted cycle, with an immutable source and an explicit correction chain. The existing tenant event lock serializes decisions with their audit and idempotency records. [Review design and verification](docs/annotation-review.md)
+
+## S10 makes measured results immutable snapshots
+
+Label corrections can change the evidence available for a monitoring batch. Saving a snapshot with an as-of timestamp preserves the figures an operator saw and leaves later comparisons free to use newer measured acceptances. Review history can span a batch and its replay. Monitoring therefore follows the latest accepted annotation originating from measured inference, including an acceptance later superseded only by replay. Simulation reports inherit their batch scope in the database and keep the optional feature offset inside the comparison job. [Monitoring methods and verification](docs/monitoring.md)

@@ -43,6 +43,9 @@ def main():
         if kind == "inference_batch":
             from backend.app.inference_scoring import score_archive
             return score_archive(plan, workspace)
+        if kind == "monitoring_run":
+            from backend.app.monitoring_statistics import run
+            return run(plan, workspace)
     except (ValueError, FloatingPointError):
         return 3
     except Exception:

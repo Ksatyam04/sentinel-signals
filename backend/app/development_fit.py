@@ -64,7 +64,7 @@ def peak_memory_mb():
     return size / (2**20 if platform.system() == "Darwin" else 1024)
 
 
-def metrics(actual, predictions, timings):
+def classification_metrics(actual, predictions):
     matrix = confusion_matrix(actual, predictions, labels=CLASSES)
     result = []
     for label in CLASSES:
@@ -80,10 +80,14 @@ def metrics(actual, predictions, timings):
         "macro_f1": sum(c["f1"] for c in supported) / len(supported),
         "balanced_accuracy": sum(c["recall"] for c in supported) / len(supported),
         "class_metrics": result, "confusion_matrix": matrix.tolist(), "cycle_count": len(actual),
-        "latency_ms_p95": float(np.percentile(timings, 95)), "peak_memory_mb": peak_memory_mb(),
         "warnings": ["At least one class has no validation support. Macro averages use supported classes."]
         if len(supported) < len(CLASSES) else [],
     }
+
+
+def metrics(actual, predictions, timings):
+    return {**classification_metrics(actual, predictions),
+            "latency_ms_p95": float(np.percentile(timings, 95)), "peak_memory_mb": peak_memory_mb()}
 
 
 def learned_state(model, algorithm):

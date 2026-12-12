@@ -20,8 +20,9 @@ from backend.app.events import parse_cursor, read_events, stream
 from backend.app.experiment_config import ExperimentRequest, FeatureRequest, SplitRequest
 from backend.app.experiment_store import create_split, read_records, submit_experiment, submit_features
 from backend.app.registry_config import DeploymentRequest, EvaluationRequest, FreezeRequest, ReasonRequest, RollbackRequest
-from backend.app import inference_store, registry_store, review_store
+from backend.app import inference_store, monitoring_store, registry_store, review_store
 from backend.app.inference_store import CompatibilityRequest, InferenceRequest
+from backend.app.monitoring_store import MonitoringRequest
 from backend.app.review_store import Acknowledgement, AnnotationInput, AnnotationReview, LabelRequest, LabelStatus
 from backend.app.store import Store
 from backend.app.validation_store import (
@@ -363,11 +364,11 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
 
     @tenant_api.get("/inference-batches")
     def inference_batches(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25,
-                          asset_id: UUID | None = None, simulation: bool | None = None):
+                          asset_id: UUID | None = None, simulation: bool | None = None, completed: bool = False):
         with store.transaction() as conn:
             authorize(conn, request, tenant_id)
             return inference_store.read_records(conn, tenant_id, "batches", cursor=cursor, limit=limit,
-                                                asset=asset_id, simulation=simulation)
+                                                asset=asset_id, simulation=simulation, completed=completed)
 
     @tenant_api.get("/inference-batches/{batch_id}")
     def inference_batch(request: Request, tenant_id: UUID, batch_id: UUID):
@@ -430,6 +431,25 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
             principal = authorize(conn, request, tenant_id, "review")
             return review_store.apply(conn, tenant_id, principal, review_store.review_annotation, annotation_id,
                                       body, kind="annotation", status=200)
+
+    @tenant_api.post("/monitoring-runs", status_code=202)
+    def submit_monitoring(tenant_id: UUID, body: MonitoringRequest, request: Request):
+        with store.transaction() as conn:
+            actor = authorize(conn, request, tenant_id, "submit")
+            return monitoring_store.submit(conn, tenant_id, actor["actor_id"], actor["key"], body.model_dump(mode="json"))
+
+    @tenant_api.get("/monitoring-runs")
+    def monitoring_runs(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25,
+                        simulation: bool = False):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return monitoring_store.read(conn, tenant_id, simulation=simulation, cursor=cursor, limit=limit)
+
+    @tenant_api.get("/monitoring-runs/{monitoring_id}")
+    def monitoring_run(request: Request, tenant_id: UUID, monitoring_id: UUID):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            return monitoring_store.read(conn, tenant_id, record=monitoring_id)
 
     @tenant_api.post("/jobs/{job_id}/cancel")
     def cancel(request: Request, tenant_id: UUID, job_id: UUID, body: CancelInput):

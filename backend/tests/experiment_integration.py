@@ -38,12 +38,12 @@ from data.fixtures.synthetic_archives import write_synthetic_zip
 from scripts.runtime import ROOT, PrerequisiteError
 
 
-def fixture(path):
-    random = Random(447)
-    labels = [index % 3 for index in range(18)]
+def fixture(path, *, cycle_count=18, seed=447, channels=STARTING_PROFILE.channels):
+    random = Random(seed)
+    labels = [index % 3 for index in range(cycle_count)]
     offsets = [0.45 * label + random.uniform(-0.6, 0.6) for label in labels]
     members = {"profile.txt": "".join(f"100\t100\t{label}\t130\t0\n" for label in labels)}
-    for position, channel in enumerate(STARTING_PROFILE.channels, 1):
+    for position, channel in enumerate(channels, 1):
         members[f"{channel.sensor_id}.txt"] = "".join(
             "\t".join(f"{position + offset + random.uniform(-0.9, 0.9):.3f}"
                       for _ in range(channel.samples_per_cycle)) + "\n" for offset in offsets

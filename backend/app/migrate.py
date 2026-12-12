@@ -15,7 +15,8 @@ VALIDATION = "migrations/0003_validation_workbench.sql"
 REGISTRY = "migrations/0004_frozen_registry.sql"
 INFERENCE = "migrations/0005_local_inference.sql"
 REVIEW = "migrations/0006_annotation_review.sql"
-MIGRATION_SOURCES = (SHARED, DOMAIN, AUTHORIZATION, VALIDATION, REGISTRY, INFERENCE, REVIEW)
+MONITORING = "migrations/0007_monitoring.sql"
+MIGRATION_SOURCES = (SHARED, DOMAIN, AUTHORIZATION, VALIDATION, REGISTRY, INFERENCE, REVIEW, MONITORING)
 
 
 def migration_source(name: str) -> str:
@@ -37,7 +38,7 @@ def baseline_body(name: str) -> str:
 
 
 def schema_path(schema: str) -> str:
-    if schema != "public" and not re.fullmatch(r"sentinel_s0[146789]_[0-9a-f]{32}", schema):
+    if schema != "public" and not re.fullmatch(r"sentinel_s(?:0[146789]|10)_[0-9a-f]{32}", schema):
         raise PrerequisiteError("Invalid Sentinel migration schema.")
     return f'SET LOCAL search_path TO "{schema}", pg_temp;'
 
@@ -50,6 +51,7 @@ def migrate(migration: DatabaseLogin, runtime: DatabaseLogin, schema: str = "pub
     registry_hash = migration_sha256(REGISTRY)
     inference_hash = migration_sha256(INFERENCE)
     review_hash = migration_sha256(REVIEW)
+    monitoring_hash = migration_sha256(MONITORING)
     return sql(migration, rf"""
         BEGIN;
         {schema_path(schema)}
@@ -85,12 +87,13 @@ def migrate(migration: DatabaseLogin, runtime: DatabaseLogin, schema: str = "pub
                EXISTS (SELECT FROM sentinel_schema_migrations WHERE version = '0004') AS registry_installed,
                EXISTS (SELECT FROM sentinel_schema_migrations WHERE version = '0005') AS inference_installed,
                EXISTS (SELECT FROM sentinel_schema_migrations WHERE version = '0006') AS review_installed,
+               EXISTS (SELECT FROM sentinel_schema_migrations WHERE version = '0007') AS monitoring_installed,
                to_regclass('portfolio_schema_migrations') IS NOT NULL AS has_baseline
         \gset
         \if :installed
             DO $$
             BEGIN
-                IF (SELECT count(*) FROM sentinel_schema_migrations WHERE version NOT IN ('0003', '0004', '0005', '0006')) <> 3 OR
+                IF (SELECT count(*) FROM sentinel_schema_migrations WHERE version NOT IN ('0003', '0004', '0005', '0006', '0007')) <> 3 OR
                     (SELECT sha256 FROM sentinel_schema_migrations WHERE version = '0001-shared')
                         IS DISTINCT FROM '{shared_hash}' OR
                     (SELECT sha256 FROM sentinel_schema_migrations WHERE version = '0001-domain')
@@ -181,6 +184,21 @@ def migrate(migration: DatabaseLogin, runtime: DatabaseLogin, schema: str = "pub
                 \set result 'upgraded'
             \endif
         \endif
+        \if :monitoring_installed
+            DO $$
+            BEGIN
+                IF (SELECT sha256 FROM sentinel_schema_migrations WHERE version = '0007')
+                   IS DISTINCT FROM '{monitoring_hash}' THEN
+                    RAISE EXCEPTION 'Sentinel migration checksum mismatch' USING ERRCODE = 'P0001';
+                END IF;
+            END $$;
+        \else
+            {migration_source(MONITORING)}
+            INSERT INTO sentinel_schema_migrations(version, sha256) VALUES ('0007', '{monitoring_hash}');
+            \if :review_installed
+                \set result 'upgraded'
+            \endif
+        \endif
         SELECT :'result';
         COMMIT;
     """, "Sentinel schema migration")
@@ -192,10 +210,10 @@ def main() -> int:
             raise PrerequisiteError("Run migrate without arguments to use the configured local database.")
         result = migrate(*configured_logins())
         message = {
-            "adopted": "Verified baseline hashes in sentinel_dev and applied migrations through 0006.",
-            "created": "Applied shared/core.sql, schema.sql and migrations through 0006 to sentinel_dev.",
-            "upgraded": "Applied pending migrations through 0006 to sentinel_dev.",
-            "current": "Sentinel schema is current through migration 0006. Recorded hashes match.",
+            "adopted": "Verified baseline hashes in sentinel_dev and applied migrations through 0007.",
+            "created": "Applied shared/core.sql, schema.sql and migrations through 0007 to sentinel_dev.",
+            "upgraded": "Applied pending migrations through 0007 to sentinel_dev.",
+            "current": "Sentinel schema is current through migration 0007. Recorded hashes match.",
         }
         if result not in message:
             raise PrerequisiteError("Could not determine the Sentinel migration result.")

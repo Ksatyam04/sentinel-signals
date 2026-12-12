@@ -102,8 +102,9 @@ export async function mutate<T>(path: string, data: object | FormData | null, ke
 export async function records<T>(path: string, signal: AbortSignal): Promise<T[]> {
   const items: T[] = [];
   const params = new URLSearchParams({ limit: '100' });
+  const separator = path.includes('?') ? '&' : '?';
   do {
-    const result = await api<{ items: T[]; next_cursor: string | null }>(`${path}?${params}`, { signal });
+    const result = await api<{ items: T[]; next_cursor: string | null }>(`${path}${separator}${params}`, { signal });
     items.push(...result.items);
     if (!result.next_cursor) return items;
     params.set('cursor', result.next_cursor);

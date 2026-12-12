@@ -4,7 +4,7 @@ Local industrial sensor analysis with reproducible model evaluation and serving.
 
 ## Native Windows setup
 
-The AI-assisted reference implementation includes sign-in, asset registration, local archive validation, a development experiment API, and a browser workbench for frozen models, release evaluation, batch inference, paced local replay and human review of predictions. [Validation workbench](docs/validation-workbench.md) · [Development experiments](docs/development-experiments.md) · [Model registry](docs/model-registry.md) · [Inference and replay](docs/local-inference.md)
+The AI-assisted reference implementation includes sign-in, asset registration, local archive validation, a development experiment API, and a browser workbench for frozen models, release evaluation, inference, human review and monitoring. [Validation workbench](docs/validation-workbench.md) · [Development experiments](docs/development-experiments.md) · [Model registry](docs/model-registry.md) · [Inference and replay](docs/local-inference.md)
 
 Use Python 3.12, Node.js 24 LTS with npm, Git, and the configured PostgreSQL 17 `psql` executable on `PATH`. The browser checks use installed Google Chrome or the Chromium executable specified in `SENTINEL_TEST_BROWSER`. The database checks use the existing native service at `127.0.0.1:5433/sentinel_dev`.
 
@@ -40,14 +40,15 @@ python -m scripts.project verify
 | `doctor` | Checks tool versions, Git ignore status, and read-only connections with both configured PostgreSQL logins. |
 | `test` | Runs the Python command, archive-validation, feature and split tests, the Node health-client tests and the database-independent Chromium component tests. |
 | `smoke` | Sends a read-only query to the configured database using the ordinary runtime login. |
-| `migrate` | Applies shared core, domain DDL, and migrations through 0006 in order. On the provisioned development baseline, verifies both baseline hashes before adopting the schema. Reruns verify the migration ledger. |
+| `migrate` | Applies shared core, domain DDL, and migrations through 0007 in order. On the provisioned development baseline, verifies both baseline hashes before adopting the schema. Reruns verify the migration ledger. |
 | `db-test` | Applies and reruns migrations in a disposable schema in `sentinel_dev`, checks two synthetic tenants and three roles through the runtime login, then checks the installed privileges in `public` read-only. |
 | `validation-test` | Uses the built frontend, Chromium, native PostgreSQL, a disposable schema and a real worker. Requires port 8103 to be free. |
 | `experiment-test` | Uploads synthetic native cycles over local HTTP and verifies feature extraction, split lineage, real fits, artifact hashes, tenant access and a sealed holdout in a disposable schema. |
 | `registry-test` | Uses a disposable schema, local HTTP and the real worker to check frozen releases, one-time exposure, concurrent promotion and rollback. Add `--browser` after building to exercise the registry in Chromium. |
 | `inference-test` | Uses a disposable schema and generated cycles to check compatibility, serving parity, durable replay, cancellation and authorization. Add `--browser` after building to exercise the live Inference screen in Chromium. |
 | `review-test` | Uses a disposable schema and generated predictions to check acknowledgement, label provenance, corrections, concurrent review and authorization. Add `--browser` after building to exercise the Review workbench in Chromium. |
-| `verify` | Runs the native checks, frontend build, database authorization, development experiments, registry, inference, review and browser validation suites. Records exit codes and source hashes in ignored `logs/verify-*.json` files. |
+| `monitoring-test` | Uses a disposable PostgreSQL schema and generated archives to verify batch/reference statistics, accepted-label accuracy, simulation isolation and authorization. Add `--browser` after building to exercise the Monitoring workbench in Chromium. |
+| `verify` | Runs the native checks, frontend build, database authorization, development experiments, registry, inference, review, monitoring and browser validation suites. Records exit codes and source hashes in ignored `logs/verify-*.json` files. |
 
 ## Validate a local archive
 
@@ -85,6 +86,10 @@ On **Inference**, select an asset with an active release and choose one of its d
 ## Review a prediction and a human label
 
 Open **Review** or select **Open prediction review** from an inference result. Owners and editors can mark a prediction as seen, request an inspection label, and submit the observed pump leakage class with its evidence source and notes. **Record review decision** requires a reason. Only an explicit acceptance sets the current label for the cycle. Rejection reopens the request, and a later accepted correction keeps the previous source, submitter and review details in the history. Viewers can read saved predictions and review history. [Review workflow and evidence](docs/annotation-review.md)
+
+## Compare a processed batch with its development reference
+
+In **Monitoring**, select an asset, a completed batch and a frozen reference model, then run the comparison. The saved report shows validation counts, inference timing, unit-labeled histograms against the model's development partition, and accuracy with accepted-label coverage. The KS distance requires at least 50 finite cycles per cohort. An incompatible reference shows the schema findings and leaves the feature comparison unavailable. Use **Simulation reports** for synthetic batches and paced replay. With a compatible reference, that view can apply a +1 bar offset to the PS1 mean feature and compare its distribution. [Monitoring methods and verification](docs/monitoring.md)
 
 ## Project documentation
 

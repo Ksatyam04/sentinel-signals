@@ -55,9 +55,13 @@ def finalize(store, tenant, staged, extension):
     return Artifact(record, key, digest, size, FORMATS[extension], path)
 
 
-def read_artifact(store, tenant, file_id, digest, extension):
+def artifact_path(store, tenant, file_id, extension):
     # Derive the path from typed application IDs, never a stored or user-supplied path.
-    path = store.artifacts / str(tenant) / f"{UUID(str(file_id))}.{extension}"
+    return store.artifacts / str(tenant) / f"{UUID(str(file_id))}.{extension}"
+
+
+def read_artifact(store, tenant, file_id, digest, extension):
+    path = artifact_path(store, tenant, file_id, extension)
     if digest_file(path) != digest:
         raise Problem(409, "ARTIFACT_HASH_MISMATCH", "The stored experiment input failed its integrity check.")
     return path

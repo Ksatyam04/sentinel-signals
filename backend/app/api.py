@@ -1,6 +1,7 @@
 """Sentinel HTTP API and built workbench on the native loopback origin."""
 
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -24,6 +25,7 @@ from backend.app import inference_store, monitoring_store, registry_store, revie
 from backend.app.inference_store import CompatibilityRequest, InferenceRequest
 from backend.app.monitoring_store import MonitoringRequest
 from backend.app.review_store import Acknowledgement, AnnotationInput, AnnotationReview, LabelRequest, LabelStatus
+from backend.app.signals import read_signals, signal_source
 from backend.app.store import Store
 from backend.app.validation_store import (
     MIB, Problem, cancel_validation, create_asset, fetch_one, fetch_page, not_found, stage_archive, submit_archive,
@@ -88,6 +90,7 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
     app = FastAPI(title="Sentinel Signals", docs_url=None, redoc_url=None)
     auth = Auth(store)
     tenant_api = APIRouter(prefix="/api/v1/tenants/{tenant_id}")
+    signal_reader = Lock()
 
     @app.middleware("http")
     async def private_responses(request: Request, call_next):
@@ -188,6 +191,19 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
     def cycles(request: Request, tenant_id: UUID, dataset_id: UUID, cursor: UUID | None = None,
                limit: PageSize = 25):
         return page(request, tenant_id, "cycles", cursor, limit, dataset=dataset_id)
+
+    @tenant_api.get("/cycles/{cycle_id}/signals")
+    def cycle_signals(request: Request, tenant_id: UUID, cycle_id: UUID,
+                      max_points: Annotated[int, Query(ge=100, le=6000)] = 1500):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            source = signal_source(conn, tenant_id, cycle_id)
+        if not signal_reader.acquire(blocking=False):
+            raise Problem(429, "SIGNAL_READER_BUSY", "Another cycle is loading. Retry in a moment.")
+        try:
+            return read_signals(store, tenant_id, cycle_id, source, max_points)
+        finally:
+            signal_reader.release()
 
     def upload_allowance(request, tenant):
         with store.transaction() as conn:

@@ -35,21 +35,23 @@ def seed_predictions(manager, password):
                      (PasswordHasher().hash(password), OWNER, EDITOR,
                       UUID("10000000-0000-0000-0000-000000000003")))
         predictions = {}
-        for name in ("HTTP review", "Browser review", "Unread boundary"):
+        # These rows share a transaction timestamp. Fix their tie-break order so
+        # acknowledging the HTTP fixture always leaves more unread rows to page to.
+        for index, name in enumerate(("HTTP review", "Browser review", "Unread boundary"), start=1):
             cycle = conn.execute("""
                 INSERT INTO sentinel_cycles (tenant_id, dataset_id, source_cycle_key, raw_locator,
                     validation_status, reference_target)
                 VALUES (%s, %s, %s, '{}', 'valid', 2) RETURNING id
             """, (TENANT, TENANT, name)).fetchone()["id"]
             predictions[name] = conn.execute("""
-                INSERT INTO sentinel_predictions (tenant_id, batch_id, dataset_id, cycle_id, predicted_class,
+                INSERT INTO sentinel_predictions (id, tenant_id, batch_id, dataset_id, cycle_id, predicted_class,
                     probabilities, explanation)
-                VALUES (%s, %s, %s, %s, 0, '[1,0,0]',
+                VALUES (%s, %s, %s, %s, %s, 0, '[1,0,0]',
                     jsonb_build_object('method', 'majority_class_baseline', 'method_version', '1',
                         'model_id', %s::text, 'predicted_class', 0, 'features', '[]'::jsonb,
                         'limitations', jsonb_build_array('Synthetic prediction fixture.')))
                 RETURNING id
-            """, (TENANT, TENANT, TENANT, cycle, str(TENANT))).fetchone()["id"]
+            """, (UUID(int=index), TENANT, TENANT, TENANT, cycle, str(TENANT))).fetchone()["id"]
         batch = conn.execute("""
             INSERT INTO sentinel_inference_batches (tenant_id, asset_id, dataset_id, model_id, job_id,
                 mode, simulation, compatibility_report)

@@ -280,8 +280,8 @@ paths:
     get:
       operationId: getSignals
       summary: Read native-rate signal data or display downsample
-      description: 'Minimum role: viewer. All resource lookups are tenant-scoped.
-        Mutation replay rechecks authorization.'
+      description: 'Minimum role: viewer. Reads only validated cycles in the workspace.
+        Downsampling retains observed bucket extrema at their native sample times.'
       parameters:
       - $ref: '#/components/parameters/TenantId'
       - $ref: '#/components/parameters/CycleId'
@@ -2032,12 +2032,16 @@ components:
         cycle_id:
           type: string
           format: uuid
+        duration_seconds:
+          type: number
+          exclusiveMinimum: 0
         series:
           type: array
           items:
             $ref: '#/components/schemas/SignalSeries'
       required:
       - cycle_id
+      - duration_seconds
       - series
     FeatureRequest:
       type: object

@@ -129,6 +129,9 @@ h3 { font-size: 1rem; }
 .record-table th, .values-table th { background: #f1f5f9; color: #334155; font-size: .8125rem; }
 .record-table td, .values-table td { border-top: 1px solid var(--divider); }
 .record-table td a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650; }
+.development-scores thead th:first-child { width: 36%; }
+.development-scores tbody th { background: transparent; border-top: 1px solid var(--divider); }
+.development-scores td { font-variant-numeric: tabular-nums; }
 .cell-label { display: none; }
 .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pager button { display: inline-grid; place-items: center; min-width: 44px; font-size: .875rem; }
@@ -224,6 +227,8 @@ h3 { font-size: 1rem; }
     align-items: center; gap: 12px; padding: 4px 0;
   }
   .record-table tbody :is(td:first-child, td:last-child) { padding-inline: 0; }
+  .development-scores tbody th:first-child { display: block; border: 0; padding: 4px 0; font-size: .9375rem; }
+  .development-scores tbody th a { display: inline-flex; align-items: center; min-height: 44px; }
   .cell-label { display: inline; color: var(--muted); font-size: .8125rem; font-weight: 600; }
   .axis-values, .chart-content svg { height: 150px; }
 }

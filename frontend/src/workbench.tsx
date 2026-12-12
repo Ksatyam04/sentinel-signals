@@ -65,6 +65,7 @@ type WorkbenchProps =
     uploadForm: ReactNode;
     datasetDetail: ReactNode;
     cancelForm: ReactNode;
+    experiments: ReactNode;
     registry: ReactNode;
     inference: ReactNode;
     review: ReactNode;
@@ -151,9 +152,13 @@ function DatasetList({ datasets, live }: { datasets: readonly DatasetRow[]; live
 
 function CycleDetail({ source }: { source?: WorkbenchSource }) {
   const { cycleId } = useParams();
+  const { search } = useLocation();
+  const dataset = new URLSearchParams(search).get('dataset');
   const state = source && cycleId ? source.signals(cycleId) : disconnected;
   return <>
-    <BackLink to="/datasets">Back to datasets</BackLink>
+    <BackLink to={dataset ? `/datasets/${encodeURIComponent(dataset)}` : '/datasets'}>
+      {dataset ? 'Back to validation findings' : 'Back to datasets'}
+    </BackLink>
     <ReadPanel state={state}>{cycle =>
       <Suspense fallback={<p role="status">Loading signal workbench…</p>}>
         <SignalPanel key={cycle.cycle_id} cycle={cycle} />
@@ -285,7 +290,7 @@ export function Workbench(props: WorkbenchProps) {
             <Route path="/datasets" element={<>{live?.uploadForm}<ReadPanel state={source?.datasets ?? disconnected}>{rows => <DatasetList datasets={rows} live={!!live} />}</ReadPanel></>} />
             <Route path="/datasets/:datasetId" element={live?.datasetDetail ?? placeholder('Open a dataset to inspect its validation report.')} />
             <Route path="/datasets/cycles/:cycleId" element={<CycleDetail source={source} />} />
-            <Route path="/experiments" element={placeholder('Experiment results will appear after a development run completes.')} />
+            <Route path="/experiments" element={live?.experiments ?? placeholder('Sign in to run development experiments.')} />
             <Route path="/models" element={live?.registry ?? placeholder('Sign in to inspect the model registry.')} />
             <Route path="/inference" element={live?.inference ?? placeholder('Sign in to inspect inference batches.')} />
             <Route path="/review" element={live?.review ?? placeholder('Sign in to review saved predictions.')} />

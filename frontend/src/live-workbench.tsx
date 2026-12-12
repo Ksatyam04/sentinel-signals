@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useMatch, useSearchParams } from 'react-router-dom';
+import { DevelopmentExperiments } from './development-experiments';
+import type { DevelopmentExperiment, DevelopmentSplit } from './development-experiments';
 import { JobBadge, JobProgress } from './job-progress';
 import { BatchDetails, BatchHistory, InferenceSelection } from './inference';
 import type { Batch, Prediction, PredictionPage } from './inference';
@@ -16,7 +18,7 @@ import type { Asset, Cycle, Dataset, Identity, Membership, Profile } from './val
 import { CancelJob, ErrorMessage, NewAsset, SignIn, UploadArchive } from './validation-forms';
 import { Workbench } from './workbench';
 import { datasetLabels, provenanceLabels } from './workflow';
-import type { AssetRow, Connection, Job, ReadState } from './workflow';
+import type { AssetRow, Connection, CycleSignals, Job, ReadState } from './workflow';
 
 function useRead<T>(path: string | null, revision: number, onExpired: () => void,
                     load: (path: string, signal: AbortSignal) => Promise<T>) {
@@ -56,6 +58,12 @@ function useRead<T>(path: string | null, revision: number, onExpired: () => void
 
 function record<T>(path: string, signal: AbortSignal) {
   return api<T>(path, { signal });
+}
+
+async function cycleSignals(path: string, signal: AbortSignal): Promise<CycleSignals> {
+  const { duration_seconds, ...cycle } = await record<Omit<CycleSignals, 'durationSeconds'>
+    & { duration_seconds: number }>(path, signal);
+  return { ...cycle, durationSeconds: duration_seconds };
 }
 
 function available<T>(state: ReadState<T>): T | undefined {
@@ -361,7 +369,11 @@ function DatasetDetails({ state, cycles, job }: {
         <ReadPanel state={cycles}>{rows => rows.length > 0 && <details>
           <summary>Cycle records ({rows.length})</summary>
           <ul>{rows.map(cycle => <li key={cycle.id}>
-            <code>{cycle.source_cycle_key}</code> · {cycle.validation_status === 'valid' ? 'Valid' : 'Quarantined'}
+            {dataset.status === 'valid' && cycle.validation_status === 'valid'
+              ? <Link to={{ pathname: `/datasets/cycles/${cycle.id}`, search: new URLSearchParams({ dataset: dataset.id }).toString() }}>
+                Inspect cycle <code>{cycle.source_cycle_key}</code>
+              </Link>
+              : <><code>{cycle.source_cycle_key}</code> · Quarantined</>}
           </li>)}</ul>
         </details>}</ReadPanel>
       </section>}
@@ -375,6 +387,7 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
 }) {
   const { pathname } = useLocation();
   const datasetId = useMatch('/datasets/:datasetId')?.params.datasetId;
+  const cycleId = useMatch('/datasets/cycles/:cycleId')?.params.cycleId;
   const assetId = useMatch('/assets/:assetId')?.params.assetId;
   const jobId = useMatch('/jobs/:jobId')?.params.jobId;
   const listRoute = pathname.replace(/\/$/, '').toLowerCase();
@@ -384,11 +397,14 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
   const [revision, setRevision] = useState(0);
   const [logoutError, setLogoutError] = useState<unknown>(null);
   const refresh = useCallback(() => setRevision(current => current + 1), []);
+  const signals = useRead<CycleSignals>(cycleId ? `${base}/cycles/${encodeURIComponent(cycleId)}/signals` : null,
+    0, onExpired, cycleSignals);
   const connection = useEvents(base, refresh);
   const needsAssets = ['', '/assets', '/datasets'].includes(listRoute);
   const profiles = useRead<Profile[]>(needsAssets || assetId ? `${base}/profiles` : null, revision, onExpired, records);
   const assets = useRead<Asset[]>(needsAssets ? `${base}/assets` : null, revision, onExpired, records);
   const registryOpen = listRoute === '/models';
+  const experimentsOpen = listRoute === '/experiments';
   const registryAssets = useRead<Asset[]>(registryOpen ? `${base}/assets` : null, revision, onExpired, records);
   const registryModels = useRead<RegistryModel[]>(registryOpen ? `${base}/models` : null, revision, onExpired, records);
   const versions = available(registryModels) ?? [];
@@ -401,8 +417,20 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
     ? `${base}/models/${registryModel.id}/evaluations` : null, revision, onExpired, records);
   const deployments = useRead<Deployment[]>(registryOpen && registryAsset
     ? `${base}/assets/${registryAsset.id}/deployments` : null, revision, onExpired, records);
-  const datasets = useRead<Dataset[]>(listRoute === '/datasets' || registryOpen
+  const datasets = useRead<Dataset[]>(listRoute === '/datasets' || registryOpen || experimentsOpen
     ? `${base}/datasets` : null, revision, onExpired, records);
+  const validDatasets = (available(datasets) ?? []).filter(item => item.status === 'valid');
+  const selectedDataset = validDatasets.find(item => item.id === registryQuery.get('dataset')) ?? validDatasets[0];
+  const developmentSplits = useRead<DevelopmentSplit[]>(experimentsOpen && selectedDataset
+    ? `${base}/split-protocols?dataset_id=${selectedDataset.id}` : null, revision, onExpired, records);
+  const splitOptions = available(developmentSplits) ?? [];
+  const activeSplit = splitOptions.find(item => item.id === registryQuery.get('split')) ?? splitOptions[0];
+  const experiments = useRead<DevelopmentExperiment[]>(experimentsOpen ? `${base}/experiments` : null,
+    revision, onExpired, records);
+  const experiment = available(experiments)?.find(item => item.id === registryQuery.get('experiment'));
+  const developmentJobId = registryQuery.get('job') ?? experiment?.job_id;
+  const developmentJob = useRead<Job>(experimentsOpen && developmentJobId
+    ? `${base}/jobs/${encodeURIComponent(developmentJobId)}` : null, revision, onExpired, record);
   const jobs = useRead<Job[]>(listRoute === '/jobs' ? `${base}/jobs` : null, revision, onExpired, records);
   const asset = useRead<Asset>(assetId ? `${base}/assets/${encodeURIComponent(assetId)}` : null, revision, onExpired, record);
   const datasetPath = datasetId ? `${base}/datasets/${encodeURIComponent(datasetId)}` : null;
@@ -434,11 +462,36 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
       <ErrorMessage error={logoutError} />
     </>}
     source={{ assets: displayAssets(assetId ? assetState : assets), datasets, jobs: jobId ? jobState : jobs,
-      signals: () => ({ kind: 'empty', message: 'Native signal inspection becomes available in a later milestone.' }) }}
+      signals: () => signals }}
     assetForm={canWrite && knownProfiles && <NewAsset base={base} profiles={knownProfiles} refresh={refresh} />}
     uploadForm={canWrite && knownProfiles && knownAssets &&
       <UploadArchive base={base} profiles={knownProfiles} assets={knownAssets} refresh={refresh} />}
     datasetDetail={<DatasetDetails state={dataset} cycles={cycles} job={job} />}
+    experiments={experimentsOpen && <DevelopmentExperiments base={base} canWrite={canWrite}
+      datasets={datasets} dataset={selectedDataset} splits={selectedDataset
+        ? developmentSplits : { kind: 'ready', data: [] }} split={activeSplit}
+      experiments={experiments} experiment={experiment} job={developmentJobId ? developmentJob : undefined}
+      selectDataset={id => setRegistryQuery({ dataset: id })}
+      selectSplit={id => {
+        if (selectedDataset) setRegistryQuery({ dataset: selectedDataset.id, split: id });
+        refresh();
+      }}
+      selectExperiment={id => {
+        const next = new URLSearchParams(registryQuery);
+        next.delete('job');
+        if (id) next.set('experiment', id);
+        else next.delete('experiment');
+        setRegistryQuery(next);
+      }}
+      queue={(receipt, experimentId) => {
+        const next = new URLSearchParams(registryQuery);
+        if (selectedDataset) next.set('dataset', selectedDataset.id);
+        if (experimentId) next.set('experiment', experimentId);
+        else next.delete('experiment');
+        next.set('job', receipt.job_id);
+        setRegistryQuery(next);
+        refresh();
+      }} />}
     registry={<ModelRegistry key={`${base}/${registryModel?.id}/${registryAsset?.id}`} base={base}
       role={membership.role} models={registryModels} model={registryModel} assets={registryAssets} asset={registryAsset}
       datasets={available(datasets) ?? []} splits={registrySplits} evaluations={evaluations} history={deployments}
@@ -454,12 +507,14 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
     monitoring={listRoute === '/monitoring' && <MonitoringWorkspace key={String(registryQuery.get('simulation') === 'true')}
       base={base} canWrite={canWrite} revision={revision} onExpired={onExpired} refresh={refresh}
       simulation={registryQuery.get('simulation') === 'true'} />}
-    cancelForm={canWrite && jobId && ['validate_dataset', 'inference_batch', 'monitoring_run'].includes(available(job)?.kind ?? '') &&
+    cancelForm={canWrite && jobId && ['validate_dataset', 'inference_batch', 'monitoring_run',
+      'extract_features', 'development_experiment'].includes(available(job)?.kind ?? '') &&
       !available(job)?.cancel_requested &&
       ['queued', 'running'].includes(available(job)?.status ?? '') &&
       <CancelJob key={jobId} path={`${base}/jobs/${encodeURIComponent(jobId)}/cancel`}
         action={available(job)?.kind === 'monitoring_run' ? 'monitoring' :
-          available(job)?.kind === 'inference_batch' ? 'inference' : 'validation'} refresh={refresh} />} />;
+          available(job)?.kind === 'inference_batch' ? 'inference' :
+            available(job)?.kind === 'validate_dataset' ? 'validation' : 'development job'} refresh={refresh} />} />;
 }
 
 export function LiveWorkbench() {

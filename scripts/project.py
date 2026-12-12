@@ -84,7 +84,7 @@ def test() -> int:
 
 
 def verify() -> int:
-    print("Running native runtime, tenant security, validation, development, registry, inference, review and monitoring checks.",
+    print("Running native runtime, tenant security, validation, development, registry, inference, review, monitoring and recovery checks.",
           flush=True)
     runtime_report = doctor()
     stages = [
@@ -114,11 +114,13 @@ def verify() -> int:
     if stages[2][1] == 0:
         stages.append(("python -m scripts.project validation-test",
                        run([sys.executable, "-m", "scripts.project", "validation-test"])))
+        stages.append(("python -m scripts.project recovery-test",
+                       run([sys.executable, "-m", "scripts.project", "recovery-test"])))
     commit = capture([executable("git"), "rev-parse", "HEAD"], "Could not identify the Git checkpoint.")
     timestamp = datetime.now(timezone.utc)
     manifest = {
         "scope": "Native runtime, authorization, S04 browser validation, S06 experiments, S07 registry, S08 inference, "
-                 "S09 review and S10 monitoring",
+                 "S09 review, S10 monitoring and S11 native recovery",
         "recorded_at": timestamp.isoformat(),
         "base_commit": commit,
         "platform": {"os": platform.system(), "architecture": platform.machine(), "logical_cpus": os.cpu_count()},
@@ -160,9 +162,18 @@ def verify() -> int:
                          "backend/app/monitoring_statistics.py", "backend/tests/monitoring_integration.py",
                          "frontend/src/monitoring.tsx", "frontend/tests/monitoring.integration.mjs")
         },
+        "recovery_source_sha256": {
+            name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+            for name in ("backend/app/api.py", "backend/app/archives.py", "backend/app/migrate.py",
+                         "backend/app/signals.py", "backend/tests/recovery_integration.py",
+                         "frontend/src/development-experiments.tsx", "frontend/src/live-workbench.tsx",
+                         "frontend/src/workbench.tsx", "frontend/src/workbench.css",
+                         "frontend/tests/recovery.integration.mjs", "scripts/project.py")
+        },
         "checks": [{"command": command, "exit_code": code} for command, code in stages],
         "artifacts": ["dist/index.html", "dist/health.mjs"] if stages[2][1] == 0 else [],
-        "deferred": ["verified reference import", "official-data release evidence"],
+        "deferred": ["verified reference import", "official-data release evidence",
+                     "tenant file downloads and exports", "separate-database restore"],
     }
     target = ROOT / "logs" / f"verify-{timestamp:%Y%m%dT%H%M%S.%fZ}.json"
     target.parent.mkdir(exist_ok=True)
@@ -182,7 +193,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("doctor", "test", "smoke", "verify", "db-test", "validation-test",
                                             "experiment-test", "registry-test", "inference-test", "review-test", "monitoring-test",
-                                            *APPLICATION_MODULES))
+                                            "recovery-test", *APPLICATION_MODULES))
     parser.add_argument("--browser", action="store_true", help="Also exercise the built workbench in Chromium.")
     args = parser.parse_args()
     command = args.command
@@ -214,7 +225,7 @@ def main() -> int:
                 raise PrerequisiteError("Install backend/requirements.txt for the S09 integration check.")
             return run([sys.executable, "-m", "backend.tests.review_integration",
                         *(["--browser"] if args.browser else [])])
-        elif command in ("experiment-test", "registry-test", "inference-test", "monitoring-test"):
+        elif command in ("experiment-test", "registry-test", "inference-test", "monitoring-test", "recovery-test"):
             if not all(importlib.util.find_spec(mod) for mod in ("pyarrow", "sklearn", "threadpoolctl")):
                 raise PrerequisiteError("Install backend/requirements.txt for model-workflow integration checks.")
             module = command.replace("-test", "_integration")

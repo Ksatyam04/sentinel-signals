@@ -47,3 +47,9 @@ A rerun can make a new prediction for a cycle that already has inspection eviden
 ## S10 makes measured results immutable snapshots
 
 Label corrections can change the evidence available for a monitoring batch. Saving a snapshot with an as-of timestamp preserves the figures an operator saw and leaves later comparisons free to use newer measured acceptances. Review history can span a batch and its replay. Monitoring therefore follows the latest accepted annotation originating from measured inference, including an acceptance later superseded only by replay. Simulation reports inherit their batch scope in the database and keep the optional feature offset inside the comparison job. [Monitoring methods and verification](docs/monitoring.md)
+
+## S11 restores the database and file set together
+
+The recovery drill stops the API and worker before backup so metadata and immutable files describe the same application state. The custom-format database dump and referenced files are restored into a clean disposable schema and a separate artifact directory. Restoring under the original disposable schema name preserves the security-definer search paths. The drill checks forced RLS and ordinary runtime access before reopening the restored service. A deliberately orphaned upload is excluded by following the stored file catalog. [Native recovery procedure](docs/native-recovery.md)
+
+The cycle workbench reads the existing verified original after authorization. This keeps one immutable signal source through backup and restore. The API uses the existing parser, materializes only the selected cycle, and bounds the displayed points per channel. A read still scans the original within the workspace archive limits, so the local API allows one concurrent signal read. [Validated cycle reads](docs/native-recovery.md#validated-cycle-reads)

@@ -4,6 +4,8 @@ S06 evaluates pump leakage classes 0, 1 and 2 on sealed, cycle-level splits thro
 
 ## Run the workflow
 
+In the built workbench, **Experiments** lists validated datasets and their saved cycle splits. Extract features, wait for the worker, seal a split and run the bounded candidate comparison. The results show persisted out-of-fold metrics, class support and measured fitting resources. Choosing a candidate opens its registry version. Owners and editors can submit runs. Viewers can reopen saved results.
+
 `python -m scripts.project experiment-test` exercises the normal HTTP routes and the real worker on PostgreSQL 17. It generates a labeled fixture, uses the configured ordinary runtime login for requests and jobs, and cleans up its disposable schema and private artifact directory. Each aggregate receipt is written to a timestamped file under ignored `logs/s06-development-*.json`.
 
 To run with a validated dataset, use the following endpoints under `/api/v1/tenants/{tenant_id}`. The worker must be running for queued stages to finish. [OpenAPI contract](../API.yaml)
@@ -36,11 +38,17 @@ Candidate bundles contain JSON numeric state, including dummy class priors, fitt
 
 ## Model and dataset cards
 
-The three candidate families are majority-class dummy, standardized multinomial logistic regression and a shallow random forest. Standardization is learned separately within each logistic training fold. All stored candidates are refit on the full development subset. Metrics come from predictions made on each fold's validation subset and aggregated across development. Macro F1 and balanced accuracy average the classes present in the validation subset. A missing class has unavailable recall and receives an explicit warning. The artifacts are unfrozen candidates for the declared extractor and native channels.
+### Dataset card
 
-The integration fixture contains 18 deterministically generated 60-second matrix cycles with five native channels. It uses assigned synthetic labels and label-dependent signal offsets with overlapping variation. The run uses 15 development cycles across three folds and seals three final cycles. Results describe this fixture and have no field, fleet, accuracy or remaining-useful-life implications. Model rows derive `synthetic_only` from validated source provenance. User-declared inputs receive `user_declared_unvalidated`. Any future verified UCI import must provide source and member-hash evidence for the single-rig scope. [UCI Hydraulic Systems dataset and CC BY 4.0 attribution](https://archive.ics.uci.edu/dataset/447/condition+monitoring+of+hydraulic+systems)
+The training fixture contains 18 generated 60-second matrix cycles with five native channels. Its generator assigns six cycles to each pump-leakage class and adds label-dependent signal offsets with overlapping variation. The split uses 15 development cycles across three folds and reserves three final cycles. The four-cycle serving fixture uses the independent exchange format and has no archive outcome labels. The release walkthrough declares that generated serving fixture as user-provided to check the external-domain warning. Its accepted annotation comes from a separate generated inspection record.
 
-The serving check fits these three families on the synthetic development fixture and scores a separate four-cycle generated archive without outcome labels. The test declares that input as user-provided to exercise the external-domain warning and checks prediction and explanation parity against the fitted estimators. Served probabilities do not provide accuracy evidence; release evaluation and accepted human labels retain their own gates. [Inference fixture and explanation methods](local-inference.md)
+The generators supply original invented values, using the published UCI hydraulic schema. The UCI source describes one experimental rig. Verified acquisition needs the source and member hashes before the application can assign that provenance. [Fixture generators](../data/fixtures/synthetic_archives.py) · [UCI Hydraulic Systems dataset and CC BY 4.0 attribution](https://archive.ics.uci.edu/dataset/447/condition+monitoring+of+hydraulic+systems)
+
+### Model card
+
+The three candidate families are majority-class dummy, standardized multinomial logistic regression and a shallow random forest. They classify pump leakage classes 0, 1 and 2 from completed hydraulic cycles with the recorded native channels. Standardization is learned inside each logistic training fold. Stored candidates are refit on the full development subset. Macro F1 and balanced accuracy average the classes present in the fold validation results. A missing class has unavailable recall and receives an explicit warning.
+
+The browser drill freezes the dummy and logistic candidates and records their exploratory evaluations and deployment history. The inference integration checks predictions and explanations against the fitted estimators. Model scope is `synthetic_only` for the training fixture. The results describe the generated cycles. The workflow provides no field accuracy, fleet generalization, advance warning or remaining-useful-life estimate. The receipt records source, split, feature and frozen artifact hashes alongside class support and resource usage. [Inference fixture and methods](local-inference.md) · [Native drill](native-recovery.md)
 
 ## Native verification
 
@@ -53,3 +61,13 @@ On Windows with Python 3.12.10, scikit-learn 1.8.0 and PostgreSQL 17.12, a 90-se
 | Random forest, 24 trees, depth 4 | 0.389 | 0.467 |
 
 Each aggregate includes five development cycles per class. The verification checked the fitted scaler against the development-only mean, compared artifact hashes against PostgreSQL, reopened the report after an API restart, and verified that the three holdout cycles had no exposure records or release evaluation.
+
+### Error analysis on the generated development cycles
+
+`logs/s06-development-20261212T114929.016357Z.json` retains the confusion matrices, candidate settings, artifact hashes and host measurements for the 15 out-of-fold predictions.
+
+- The majority-class dummy predicted class 0 for all 15 cycles. It found all five class 0 cycles and missed all ten weak or severe leakage cycles.
+- Logistic regression missed all five weak leakage cycles, assigning two to class 0 and three to class 2. It also downgraded two of five severe cycles to weak. Balanced accuracy matched the dummy at 0.333 despite higher macro F1.
+- The 24-tree forest found four of five severe cycles and three of five no-leakage cycles. It still missed every weak cycle, assigning three to no leakage and two to severe. Its higher aggregate score did not resolve the weak-class error.
+
+Measured p95 latency for a single fold prediction was 0.064 ms for the dummy, 0.343 ms for logistic regression and 1.306 ms for the forest on this Windows host with eight logical CPUs and 7.75 GiB of physical memory. The 12 fits used a two-thread budget, 131.55 MiB peak fitting-process memory and 2.72 seconds of supervised stage time. The per-cycle latency measures model prediction. API, archive parsing, feature extraction and worker startup have separate costs.

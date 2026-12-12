@@ -4,7 +4,7 @@ Local industrial sensor analysis with reproducible model evaluation and serving.
 
 ## Native Windows setup
 
-The AI-assisted reference implementation includes sign-in, asset registration, local archive validation, a development experiment API, and a browser workbench for frozen models, release evaluation, inference, human review and monitoring. [Validation workbench](docs/validation-workbench.md) · [Development experiments](docs/development-experiments.md) · [Model registry](docs/model-registry.md) · [Inference and replay](docs/local-inference.md)
+The AI-assisted reference implementation includes sign-in, asset registration, local archive validation, development experiments, and a browser workbench for frozen models, release evaluation, inference, human review and monitoring. [Validation workbench](docs/validation-workbench.md) · [Development experiments](docs/development-experiments.md) · [Model registry](docs/model-registry.md) · [Inference and replay](docs/local-inference.md)
 
 Use Python 3.12, Node.js 24 LTS with npm, Git, and the configured PostgreSQL 17 `psql` executable on `PATH`. The browser checks use installed Google Chrome or the Chromium executable specified in `SENTINEL_TEST_BROWSER`. The database checks use the existing native service at `127.0.0.1:5433/sentinel_dev`.
 
@@ -17,9 +17,9 @@ npm.cmd --prefix frontend ci
 Use the existing `.env.local`. For a fresh checkout, copy `.env.example` to `.env.local` and supply the existing, separate runtime and migration logins as `DATABASE_URL` and `MIGRATION_DATABASE_URL`. Use one unquoted `KEY=value` per line, with URL-encoded credentials and no URL options. Keep both logins private. Git ignores `.env.local`, `dist/`, and `logs/`.
 
 ```powershell
-python -m scripts.project doctor
-python -m scripts.project migrate
-python -m scripts.project seed
+.\.venv\Scripts\python.exe -m scripts.project doctor
+.\.venv\Scripts\python.exe -m scripts.project migrate
+.\.venv\Scripts\python.exe -m scripts.project seed
 npm.cmd run build
 ```
 
@@ -27,12 +27,12 @@ The migration login needs to own the application objects and have permission to 
 
 The seed command creates a local demonstration workspace, an approved profile, and the owner login `owner@sentinel.example.com`. Set the password in the interactive prompt or supply a private `SENTINEL_DEMO_PASSWORD` environment variable. Running seed again preserves the account associated with that address.
 
-From separate terminals in the repository root, run `python -m scripts.project serve` and `python -m scripts.project worker`. Open the [built workbench](http://127.0.0.1:8103/). For frontend development, run `npm.cmd --prefix frontend run dev` and open the [Vite workbench](http://127.0.0.1:5103/). The frontend proxies its API requests to port 8103.
+From separate terminals in the repository root, run `.\.venv\Scripts\python.exe -m scripts.project serve` and `.\.venv\Scripts\python.exe -m scripts.project worker`. Open the [built workbench](http://127.0.0.1:8103/). For frontend development, run `npm.cmd --prefix frontend run dev` and open the [Vite workbench](http://127.0.0.1:5103/). The frontend proxies its API requests to port 8103.
 
 ```powershell
-python -m scripts.project test
-python -m scripts.project smoke
-python -m scripts.project verify
+.\.venv\Scripts\python.exe -m scripts.project test
+.\.venv\Scripts\python.exe -m scripts.project smoke
+.\.venv\Scripts\python.exe -m scripts.project verify
 ```
 
 | Command | Behavior |
@@ -48,7 +48,10 @@ python -m scripts.project verify
 | `inference-test` | Uses a disposable schema and generated cycles to check compatibility, serving parity, durable replay, cancellation and authorization. Add `--browser` after building to exercise the live Inference screen in Chromium. |
 | `review-test` | Uses a disposable schema and generated predictions to check acknowledgement, label provenance, corrections, concurrent review and authorization. Add `--browser` after building to exercise the Review workbench in Chromium. |
 | `monitoring-test` | Uses a disposable PostgreSQL schema and generated archives to verify batch/reference statistics, accepted-label accuracy, simulation isolation and authorization. Add `--browser` after building to exercise the Monitoring workbench in Chromium. |
-| `verify` | Runs the native checks, frontend build, database authorization, development experiments, registry, inference, review, monitoring and browser validation suites. Records exit codes and source hashes in ignored `logs/verify-*.json` files. |
+| `recovery-test` | Runs the generated Chromium walkthrough, terminates a replay worker, waits for lease expiry, verifies in-progress cancellation, then exercises PostgreSQL and artifact backup/restore on a disposable schema. Requires a built frontend, free loopback ports 8103 and 5103, and PostgreSQL 17 `pg_dump` and `pg_restore` beside the configured `psql`. |
+| `verify` | Runs the native checks, frontend build, database authorization, development experiments, registry, inference, review, monitoring, browser validation and recovery suites. Records exit codes and source hashes in ignored `logs/verify-*.json` files. |
+
+The recovery drill uses generated data and validates an application restart from a fresh schema and an independent artifact directory. Separate-database restore, verified reference acquisition and tenant downloads and exports remain open acceptance items. [Recovery evidence and scope](docs/native-recovery.md)
 
 ## Validate a local archive
 
@@ -60,6 +63,8 @@ python -c "from pathlib import Path; from data.fixtures.synthetic_archives impor
 ```
 
 Declare the asset **Synthetic** and choose **Exchange ZIP** for the generated fixture. The dataset page shows the original SHA-256 and the worker's validation stage and findings. Expand **Validated native channels** on a compatible dataset to see each channel's unit, rate and samples per cycle. Refresh or reopen the dataset link to recover the committed result. The browser polls the API if its event stream disconnects. A rejected archive stays in local quarantine with its findings. The **Jobs** page offers cancellation for queued or running validation. [Validation architecture and verification](docs/validation-workbench.md)
+
+Open **Cycle records** on a valid dataset and choose **Inspect cycle** to plot a channel against seconds within that cycle. The plot retains the recorded rate and unit. Dense plots display observed minimum and maximum samples per time bucket. **Sample values** lists the displayed points, and low-rate channels show the full native sequence. [Cycle reads and resource limits](docs/native-recovery.md#validated-cycle-reads)
 
 ## Offline archive validation
 
@@ -73,7 +78,7 @@ The offline Python pipeline reads an exchange or matrix ZIP through the native c
 
 ## Run a bounded development experiment
 
-Run `python -m scripts.project experiment-test` for the complete local HTTP workflow on generated data. With the API and worker running, an editor or owner can also submit feature extraction for a validated dataset, seal a split, and queue a dummy classifier, scaled logistic regression and small random forest through the tenant API. Read actual class support, fold metrics, mistakes and budgets after the worker finishes. PostgreSQL links each candidate to its private, checksummed model artifact. Use the API for this milestone. [API walkthrough, model and dataset cards](docs/development-experiments.md)
+Open **Experiments** and choose the validated training dataset. Extract native features and follow the saved job to completion. Seal a cycle split, then run the bounded comparison. The saved results show out-of-fold scores and class support for a dummy classifier, scaled logistic regression and a small random forest. Follow a candidate to **Models** to freeze it. The tenant API also exposes fold metrics, mistakes, budgets and artifact checksums. [API walkthrough and fixture cards](docs/development-experiments.md)
 
 ## Review and activate a frozen model
 
@@ -94,6 +99,9 @@ In **Monitoring**, select an asset, a completed batch and a frozen reference mod
 ## Project documentation
 
 - [Architecture](docs/architecture.md)
+- [Native recovery drill and MVP verification limits](docs/native-recovery.md)
+- [Dataset and model cards for the generated fixtures](docs/development-experiments.md#model-and-dataset-cards)
+- [Local workbench threat model](docs/threat-model.md)
 - [Product specification](SPEC.md)
 - [Acceptance criteria](ACCEPTANCE.md)
 - [S04 validation and test results](docs/validation-workbench.md#verification)

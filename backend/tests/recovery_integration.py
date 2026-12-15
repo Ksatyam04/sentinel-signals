@@ -15,6 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.error import URLError
+from urllib.request import Request
 from uuid import UUID, uuid4
 
 from backend.app.api import build_app, ready
@@ -128,9 +129,11 @@ def backup_restore(migration, store, folder, parked, tenants):
     sql(migration, f'ALTER SCHEMA "{store.schema}" RENAME TO "{parked}";', "park disposable recovery source")
     backup_tool("pg_restore", migration, "--dbname=sentinel_dev", "--no-owner", "--single-transaction", str(dump))
     set_force(migration, store.schema, tables, "FORCE")
+    require(forced_tables(migration, store.schema) == tables, "The restored forced RLS catalog differs from the source.")
     verify_catalog(store.login, store.schema)
     require(artifact_manifest(restored, tenants) == manifest, "Restored file catalog did not match the backup.")
     return restored, {"database_dump_sha256": digest(dump), "verified_artifacts": len(manifest),
+                      "artifact_sha256": sorted(manifest.values()),
                       "forced_rls_tables": len(tables)}
 
 
@@ -151,9 +154,28 @@ def artifact_manifest(store, tenants):
     return manifest
 
 
+def next_event(client, base, cursor):
+    request = Request(f"{client.url}{base}/events", headers={"Last-Event-ID": str(cursor)})
+    deadline = monotonic() + 10
+    with client.opener.open(request, timeout=10) as response:
+        require(response.headers.get_content_type() == "text/event-stream", "Expected a restored tenant event stream.")
+        fields = {}
+        for line in response:
+            if monotonic() >= deadline:
+                break
+            line = line.decode("utf-8").rstrip("\r\n")
+            name, separator, value = line.partition(":")
+            if name in ("id", "event", "data") and separator:
+                fields[name] = value.lstrip()
+            if not line and fields:
+                require(fields.keys() == {"id", "event", "data"}, "The resumed event is missing fields.")
+                return int(fields["id"]), fields["event"], json.loads(fields["data"])
+    raise PrerequisiteError("The resumed tenant event stream did not return an event within 10 seconds.")
+
+
 def run_replay_failure(store, editor, base, body, cancel):
     receipt = editor.call(f"{base}/inference-batches", 202, key=f"s11-replay-{'stop' if cancel else 'crash'}",
-                          payload={**body, "mode": "paced_replay", "replay_interval_ms": 5000})
+                          payload=body)
     path = f"{base}/predictions?batch_id={receipt['resource_id']}"
     tenant = UUID(base.rsplit("/", 1)[1])
     job_id = UUID(receipt["job_id"])
@@ -342,25 +364,41 @@ def main():
                       flush=True)
                 body = {"asset_id": saved["asset"], "dataset_id": saved["dataset"], "model_id": saved["model"],
                         "mode": "batch", "acknowledge_external_domain": True}
+                replay_body = {**body, "mode": "paced_replay", "replay_interval_ms": 5000}
                 editor, outsider, viewer = (Client(API_ORIGIN) for _ in range(3))
                 editor.login("editor@s04.example.com", ids["password"])
                 outsider.login("owner@s04.example.com", ids["password"])
                 viewer.login("viewer@s04.example.com", ids["password"])
                 signal_route = verify_signals(store, tenant, viewer, outsider, base, other, saved)
-                crash, recovery = run_replay_failure(store, editor, base, body, cancel=False)
-                cancelled, cancellation = run_replay_failure(store, editor, base, body, cancel=True)
+                crash, recovery = run_replay_failure(store, editor, base, replay_body, cancel=False)
+                cancelled, cancellation = run_replay_failure(store, editor, base, replay_body, cancel=True)
                 orphan = check_orphan(store, tenant, saved["asset"], ids["profile"], training)
+                requests = editor.call(f"{base}/label-requests?prediction_id={saved['prediction']}", 200)["items"]
+                require(len(requests) == 1, "Expected one reviewed fixture label request.")
                 paths = {
                     "experiment": f"experiments/{saved['experiment']}",
+                    "model": f"models/{saved['model']}",
+                    "evaluations": f"models/{saved['model']}/evaluations",
                     "deployments": f"assets/{saved['asset']}/deployments",
                     "prediction": f"predictions/{saved['prediction']}",
+                    "annotations": f"label-requests/{requests[0]['id']}/annotations",
                     "monitoring": f"monitoring-runs/{saved['report']}",
                     "cycle_signals": signal_route,
                     "crash_batch": f"inference-batches/{crash['resource_id']}",
                     "cancelled_batch": f"inference-batches/{cancelled['resource_id']}",
+                    "crash_job": f"jobs/{crash['job_id']}",
+                    "cancelled_job": f"jobs/{cancelled['job_id']}",
                 }
                 before = {name: editor.call(f"{base}/{path}", 200) for name, path in paths.items()}
-                editor.call(f"{base}/models/{saved['model']}", 200)
+                with store.transaction() as conn:
+                    scope(conn, tenant)
+                    recent = conn.execute("""
+                        SELECT id FROM tenant_events WHERE tenant_id = %s ORDER BY id DESC LIMIT 2
+                    """, (tenant,)).fetchall()
+                require(len(recent) == 2, "Expected two committed events to verify cursor continuity.")
+                latest_cursor, resume_cursor = (row["id"] for row in recent)
+                saved_event = next_event(editor, base, resume_cursor)
+                require(saved_event[0] == latest_cursor, "The pre-backup event cursor did not resume.")
                 outsider.call(f"{base}/models/{saved['model']}", 403)
                 outsider.call(f"/api/v1/tenants/{other}/models/{saved['model']}", 404)
                 outsider.call(f"/api/v1/tenants/{other}/predictions/{saved['prediction']}", 404)
@@ -372,13 +410,29 @@ def main():
             require(migrate(migration, runtime, schema) == "current", "Restored migration history differs.")
             # Reopening on the other allowed loopback origin avoids Windows TIME_WAIT on 8103.
             with api_process(restored, port=5103) as restored_origin:
-                editor.url = outsider.url = restored_origin
+                editor.url = outsider.url = viewer.url = restored_origin
                 after = {name: editor.call(f"{base}/{path}", 200) for name, path in paths.items()}
                 require(before == after, "Persisted responses changed after API restart and restore.")
+                require(next_event(editor, base, resume_cursor) == saved_event,
+                        "The restored event stream did not resume at its original cursor.")
                 outsider.call(f"{base}/monitoring-runs/{saved['report']}", 403)
+                replay_route = f"{base}/inference-batches"
+                viewer.call(replay_route, 403, key="s11-replay-crash", payload=replay_body)
+                editor.call(replay_route, 403, key="s11-replay-crash", payload=replay_body, csrf=False)
+                replayed = editor.call(replay_route, 202, key="s11-replay-crash", payload=replay_body)
+                require(replayed == crash, "Restoring the database lost the original submission receipt.")
+                conflict = editor.call(replay_route, 409, key="s11-replay-crash", payload=body)
+                require(conflict["code"] == "IDEMPOTENCY_CONFLICT", "The restored key did not reject a changed request.")
                 restored_browser = browser({"password": ids["password"], "report": saved["report"], "origin": restored_origin,
                                             "screenshotFolder": screenshot_folder}, "restored")
                 repeated = editor.call(f"{base}/inference-batches", 202, key="s11-restored-scoring", payload=body)
+                event_id, topic, payload = next_event(editor, base, latest_cursor)
+                require(event_id > latest_cursor and topic == "job.updated"
+                        and payload.get("job_id") == repeated["job_id"] and payload.get("status") == "queued",
+                        "The restored event sequence did not continue with the new job.")
+                new_batch = editor.call(f"{replay_route}/{repeated['resource_id']}", 200)
+                require(new_batch["deployment_id"] == before["crash_batch"]["deployment_id"],
+                        "The restored batch did not pin the rolled-back deployment.")
                 with process("worker-once", restored) as child:
                     require(child.wait(timeout=45) == 0, "The worker failed to score restored artifacts.")
                 assert_job(editor, base, repeated, "succeeded")
@@ -395,6 +449,9 @@ def main():
                       "training_source_sha256": digest(training), "inference_source_sha256": digest(test_input),
                       "worker_recovery": recovery, "running_cancellation": cancellation, "backup_restore": backup,
                       "matched_responses": sorted(after), "restored_prediction_parity_count": len(new_rows),
+                      "restored_replay": "original receipt, role and CSRF checks, changed payload rejected",
+                      "restored_event_cursor_continued": True,
+                      "restored_rollback_activation_used": True,
                       "signal_archive_hash_mismatch_rejected": True,
                       "unreferenced_archive_excluded": True}
     finally:

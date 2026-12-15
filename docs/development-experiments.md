@@ -50,6 +50,8 @@ The three candidate families are majority-class dummy, standardized multinomial 
 
 The browser drill freezes the dummy and logistic candidates and records their exploratory evaluations and deployment history. The inference integration checks predictions and explanations against the fitted estimators. Model scope is `synthetic_only` for the training fixture. The results describe the generated cycles. The workflow provides no field accuracy, fleet generalization, advance warning or remaining-useful-life estimate. The receipt records source, split, feature and frozen artifact hashes alongside class support and resource usage. [Inference fixture and methods](local-inference.md) · [Native drill](native-recovery.md)
 
+The 15 December 2026 walkthrough reproduced out-of-fold macro F1 of 0.167, 0.330 and 0.389 for the dummy, logistic regression and forest, respectively, on five development cycles per class. Its two-thread job recorded 12 fits, 5.48 seconds of supervised wall time and 131.65 MiB peak fitting-process memory on the eight-logical-CPU Windows host. After PostgreSQL and artifact restore, the rollback activation reproduced the class, probabilities and explanation for all four inference cycles. [Recovery evidence](native-recovery.md#verification-history)
+
 ## Native verification
 
 On Windows with Python 3.12.10, scikit-learn 1.8.0 and PostgreSQL 17.12, a 90-second, two-thread run completed 12 fits. The supervised stage took 5.33 seconds and the fitting process peaked at 131.58 MiB. The earlier 30-second trial reached the enforced deadline on this host.

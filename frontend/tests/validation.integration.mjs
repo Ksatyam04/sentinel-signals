@@ -121,13 +121,25 @@ try {
   assert.equal(browserAsset.profile_id, profile);
   assert.equal(browserAsset.provenance, 'synthetic_demo');
 
+  stage = 'authorize uploads before inspecting the request body';
+  const token = await csrf(context.request);
+  for (const [requestHeaders, status] of [
+    [{ Origin: origin, 'Idempotency-Key': 's04-missing-csrf' }, 403],
+    [headers('x'.repeat(43), 's04-invalid-csrf'), 403],
+    [{ Origin: origin, 'X-CSRF-Token': token }, 400],
+  ]) {
+    const response = await context.request.post(`${base}/datasets`, {
+      headers: requestHeaders, data: 'ordinary non-multipart input',
+    });
+    assert.equal(response.status(), status);
+  }
+
   stage = 'upload the valid original and restore the queued job on refresh';
   const { receipt, key } = await uploadForm(page, 'valid');
   await page.getByText('Awaiting validation', { exact: true }).waitFor();
   await page.reload();
   await page.getByText('Awaiting validation', { exact: true }).waitFor();
   await page.getByText('API · Streaming', { exact: true }).waitFor();
-  const token = await csrf(context.request);
   const repeated = await context.request.post(`${base}/datasets`, {
     headers: headers(token, key), multipart: await multipart(asset, 'valid'),
   });

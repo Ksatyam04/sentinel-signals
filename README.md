@@ -51,7 +51,7 @@ From separate terminals in the repository root, run `.\.venv\Scripts\python.exe 
 | `recovery-test` | Runs the generated Chromium walkthrough, terminates a replay worker, waits for lease expiry, verifies in-progress cancellation, then exercises PostgreSQL and artifact backup/restore on a disposable schema. Requires a built frontend, free loopback ports 8103 and 5103, and PostgreSQL 17 `pg_dump` and `pg_restore` beside the configured `psql`. |
 | `verify` | Runs the native checks, frontend build, database authorization, development experiments, registry, inference, review, monitoring, browser validation and recovery suites. Records exit codes and source hashes in ignored `logs/verify-*.json` files. |
 
-The recovery drill uses generated data and validates an application restart from a fresh schema and an independent artifact directory. Separate-database restore, verified reference acquisition and tenant downloads and exports remain open acceptance items. [Recovery evidence and scope](docs/native-recovery.md)
+The recovery drill uses generated data and exercises an application restart from a fresh schema in `sentinel_dev` and an independent artifact directory. It checks job and review history, access control, idempotent submission replay, SSE cursor continuity and serving from the restored rollback activation. The configured migration login lacks database creation privileges. Separate-database restore, verified reference acquisition and tenant downloads and exports remain open acceptance items. [Recovery evidence and scope](docs/native-recovery.md) · [Dataset and model cards](docs/development-experiments.md#model-and-dataset-cards)
 
 ## Validate a local archive
 

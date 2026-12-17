@@ -2,6 +2,12 @@
 
 Local industrial sensor analysis with reproducible model evaluation and serving.
 
+## Live demo
+
+[Open the interactive demo](https://ksatyam04.github.io/sentinel-signals/) · [Read the demo source](docs/demo-app.mjs)
+
+Validate a synthetic pump trace, pause and resume the replay, and inspect which cycles crossed the demo thresholds. The chart and observations explain each flag. The browser demo uses a deterministic threshold rule. The native setup below covers model evaluation, registry, inference, and operator review.
+
 ## Native Windows setup
 
 The AI-assisted reference implementation includes sign-in, asset registration, local archive validation, development experiments, and a browser workbench for frozen models, release evaluation, inference, human review and monitoring. [Validation workbench](docs/validation-workbench.md) · [Development experiments](docs/development-experiments.md) · [Model registry](docs/model-registry.md) · [Inference and replay](docs/local-inference.md)

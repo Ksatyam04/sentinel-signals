@@ -54,7 +54,9 @@ The 15 December 2026 walkthrough reproduced out-of-fold macro F1 of 0.167, 0.330
 
 The later standalone recovery drill reproduced the three scores and the same class support. Its 12 fits used 12.59 seconds of supervised wall time and peaked at 123.74 MiB in the fitting process. Both frozen versions retained exploratory evaluations. A separately cancelled fit retained exposure to the 15 development groups and published zero candidates. [Recovery receipt details](native-recovery.md#verification-history)
 
-The December 25 native drill again measured macro F1 of 0.167, 0.330 and 0.389 and balanced accuracy of 0.333, 0.333 and 0.467 on the generated development folds, with five cycles per class. The 12 fits used 11.47 seconds of supervised wall time and peaked at 131.30 MiB. The restored rollback activation reproduced all four served class predictions, probabilities and explanations. Both frozen evaluations retained exploratory scope. [Latest private receipt and recovery results](native-recovery.md#december-25-native-acceptance)
+The December 25 native drill again measured macro F1 of 0.167, 0.330 and 0.389 and balanced accuracy of 0.333, 0.333 and 0.467 on the generated development folds, with five cycles per class. The 12 fits used 11.47 seconds of supervised wall time and peaked at 131.30 MiB. The restored rollback activation reproduced all four served class predictions, probabilities and explanations. Both frozen evaluations retained exploratory scope. [Private receipt and native recovery results](native-recovery.md#december-25-native-acceptance)
+
+The holdout recovery rerun reproduced those scores on the same generated workload. Its 12 fits took 12.33 seconds of supervised wall time and peaked at 131.91 MiB. The restored release kept the generated holdout consumed and rejected confirmatory scoring on a reseeded split because the native cycles already had exposure records. [Holdout verification after restore](native-recovery.md#holdout-verification-after-restore)
 
 ## Native verification
 

@@ -432,9 +432,6 @@ def verify_signals(store, tenant, viewer, outsider, base, other, saved):
                             (tenant, UUID(saved["dataset"]))).fetchone()
         training_file = conn.execute("SELECT file_id FROM sentinel_datasets WHERE tenant_id = %s AND id = %s",
                                      (tenant, UUID(saved["training"]))).fetchone()
-    require(viewer.call(f"{base}/datasets/{saved['training']}", 200)["archive_file_id"] is None,
-            "A labeled training archive advertised an unaudited download.")
-    viewer.call(f"{base}/files/{training_file['file_id']}", 404)
     path = store.archive_path(tenant, file["file_id"])
     download = f"files/{file['file_id']}"
     expected_archive = path.read_bytes()
@@ -458,7 +455,32 @@ def verify_signals(store, tenant, viewer, outsider, base, other, saved):
             archive.truncate(original_size)
     require(viewer.call(f"{base}/{route}?max_points=100", 200) == preview,
             "The restored original no longer returned the same cycle.")
-    return route, file["file_id"], expected_archive
+    return route, file["file_id"], expected_archive, training_file["file_id"]
+
+
+def verify_labeled_archive_hidden(viewer, base, dataset_id, file_id):
+    require(viewer.call(f"{base}/datasets/{dataset_id}", 200)["archive_file_id"] is None,
+            "A labeled training archive advertised an unaudited download.")
+    viewer.call(f"{base}/files/{file_id}", 404)
+
+
+def verify_restored_holdout(owner, editor, base, saved):
+    # A fresh split record is sealed, but its underlying cycles still carry exposure.
+    resealed = editor.call(f"{base}/split-protocols", 201, key="s11-restored-new-split", payload={
+        "dataset_id": saved["training"], "method": "cycle_stratified", "seed": 62011,
+        "holdout_fraction": 0.2, "cv_folds": 3,
+    })
+    require(resealed["holdout_state"] == "sealed"
+            and resealed["assignment_sha256"] != saved["evidence"]["split_sha256"],
+            "Expected a new split with a different assignment digest.")
+    rejection = owner.call(f"{base}/models/{saved['model']}/evaluations", 409,
+                           key="s11-restored-confirmatory", payload={
+        "split_protocol_id": resealed["id"], "scope": "confirmatory", "limitations": "",
+        "external_exposure": {"status": "none_declared", "notes": ""},
+    })
+    require(rejection["code"] == "HOLDOUT_ALREADY_EXPOSED",
+            "Restoring and reseeding allowed previously exposed cycles to pass the exposure gate.")
+    return {"new_assignment_sha256": resealed["assignment_sha256"], "confirmatory_denial": rejection["code"]}
 
 
 def browser(data, stage):
@@ -521,13 +543,15 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 body = {"asset_id": saved["asset"], "dataset_id": saved["dataset"], "model_id": saved["model"],
                         "mode": "batch", "acknowledge_external_domain": True}
                 replay_body = {**body, "mode": "paced_replay", "replay_interval_ms": 5000}
-                editor, outsider, viewer = (Client(API_ORIGIN) for _ in range(3))
+                editor, outsider, viewer, owner = (Client(API_ORIGIN) for _ in range(4))
                 editor.login("editor@s04.example.com", ids["password"])
                 outsider.login("owner@s04.example.com", ids["password"])
                 viewer.login("viewer@s04.example.com", ids["password"])
-                signal_route, archive_id, archive_bytes = verify_signals(
+                owner.login("owner@s11.example.com", ids["password"])
+                signal_route, archive_id, archive_bytes, training_file_id = verify_signals(
                     store, tenant, viewer, outsider, base, other, saved,
                 )
+                verify_labeled_archive_hidden(viewer, base, saved["training"], training_file_id)
                 export_bytes = verify_export(viewer, outsider, base, other, saved)
                 crash, recovery = run_replay_failure(store, editor, base, replay_body, cancel=False)
                 cancelled, cancellation = run_replay_failure(store, editor, base, replay_body, cancel=True)
@@ -539,6 +563,7 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 require(len(requests) == 1, "Expected one reviewed fixture label request.")
                 paths = {
                     "experiment": f"experiments/{saved['experiment']}",
+                    "splits": f"split-protocols?dataset_id={saved['training']}",
                     "model": f"models/{saved['model']}",
                     "evaluations": f"models/{saved['model']}/evaluations",
                     "deployments": f"assets/{saved['asset']}/deployments",
@@ -554,6 +579,16 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                     "cancelled_fit_job": f"jobs/{fit['job_id']}",
                 }
                 before = {name: editor.call(f"{base}/{path}", 200) for name, path in paths.items()}
+                split_id = before["experiment"]["split_protocol_id"]
+                require(any(split["id"] == split_id and split["holdout_state"] == "consumed"
+                            for split in before["splits"]["items"]),
+                        "The exploratory evaluation did not consume its holdout.")
+                inspection_route = f"{base}/split-protocols/{split_id}/holdout/inspect"
+                inspection_args = {"key": "s11-inspection", "payload": {"reason": "Verify generated holdout audit."}}
+                inspection = owner.call(inspection_route, 200, **inspection_args)
+                require(inspection["split_protocol_id"] == split_id and inspection["holdout_state"] == "consumed"
+                        and len(inspection["labels"]) == 3,
+                        "Owner inspection did not return the consumed fixture holdout.")
                 with store.transaction() as conn:
                     scope(conn, tenant)
                     recent = conn.execute("""
@@ -576,8 +611,9 @@ def run_drill(migration, runtime, target_migration, target_runtime):
             require(migrate(target_migration, target_runtime, schema) == "current", "Restored migration history differs.")
             # Reopening on the other allowed loopback origin avoids Windows TIME_WAIT on 8103.
             with api_process(restored, port=5103) as restored_origin:
-                editor.url = outsider.url = viewer.url = restored_origin
+                editor.url = outsider.url = viewer.url = owner.url = restored_origin
                 verify_download(viewer, base, archive_id, archive_bytes)
+                verify_labeled_archive_hidden(viewer, base, saved["training"], training_file_id)
                 require(verify_export(viewer, outsider, base, other, saved) == export_bytes,
                         "The restored prediction CSV changed.")
                 after = {name: editor.call(f"{base}/{path}", 200) for name, path in paths.items()}
@@ -619,6 +655,13 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                     all(old[key] == new[key] for key in ("cycle_id", "model_id", "predicted_class", "probabilities", "explanation"))
                     for old, new in zip(old_rows, new_rows, strict=True)
                 ), "Restored batch scoring did not reproduce the original predictions.")
+                viewer.call(inspection_route, 403, **inspection_args)
+                editor.call(inspection_route, 403, **inspection_args)
+                owner.call(inspection_route, 403, csrf=False, **inspection_args)
+                require(owner.call(inspection_route, 200, **inspection_args) == inspection,
+                        "Restore changed the saved owner inspection receipt.")
+                holdout = verify_restored_holdout(owner, editor, base, saved)
+                holdout["inspection_replay_verified"] = True
             report = {"recorded_at": stamp.isoformat(),
                       "runtime": {"os": platform.system(), "machine": platform.machine(), "logical_cpus": os.cpu_count(),
                                   "python": platform.python_version(), "scikit_learn": version("scikit-learn")},
@@ -628,6 +671,7 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                       "fitting_cancellation": fitting_cancellation,
                       "matched_responses": sorted(after), "restored_prediction_parity_count": len(new_rows),
                       "restored_replay": "original receipt, role and CSRF checks, changed payload rejected",
+                      "restored_holdout": holdout,
                       "authorized_private_archive_download_verified": True,
                       "authorized_prediction_csv_verified_before_and_after_restore": True,
                       "sealed_training_archive_download_denied": True,

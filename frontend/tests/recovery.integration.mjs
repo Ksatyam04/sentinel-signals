@@ -136,6 +136,14 @@ try {
     await viewer.getByRole('link', { name: 'Download saved predictions (CSV)', exact: true }).waitFor();
     assert.equal((await call(viewer, '/inference-batches/' + data.recoveredBatch)).prediction_count, 4);
     await shot(viewer, 'restored-queued-batch-mobile');
+    stage = 'opening the replay resumed after worker loss and restore';
+    await viewer.goto('/inference?batch=' + data.resumedReplay);
+    await viewer.getByText('Succeeded', { exact: true }).waitFor();
+    const resumed = await call(viewer, '/inference-batches/' + data.resumedReplay);
+    assert.equal(resumed.mode, 'paced_replay');
+    assert.equal(resumed.prediction_count, 4);
+    await verifyPredictionDownload(viewer, data.resumedReplay);
+    await shot(viewer, 'restored-interrupted-replay-mobile');
     console.log(JSON.stringify({ screenshots: shots }));
   } else {
     stage = 'registering the generated external-domain fixture';

@@ -264,16 +264,17 @@ def verify_expired_cursor(store, editor, base, tenant):
             "A persisted cursor outside the replay window did not resynchronize at the current head.")
 
 
-def run_replay_failure(store, editor, base, body, cancel):
+def interrupt_replay(store, editor, base, body, *, cancel=False):
     receipt = editor.call(f"{base}/inference-batches", 202, key=f"s11-replay-{'stop' if cancel else 'crash'}",
                           payload=body)
     path = f"{base}/predictions?batch_id={receipt['resource_id']}"
     tenant = UUID(base.rsplit("/", 1)[1])
     job_id = UUID(receipt["job_id"])
-    started = monotonic()
     with process("worker-once", store) as child:
-        wait_for(lambda: len(editor.call(path, 200)["items"]) == 1, "No first replay prediction was committed.")
-        first = editor.call(path, 200)["items"][0]
+        wait_for(lambda: editor.call(path, 200)["items"], "No first replay prediction was committed.")
+        rows = editor.call(path, 200)["items"]
+        require(len(rows) == 1, "The replay passed its first cycle before interruption.")
+        first = rows[0]
         if cancel:
             editor.call(f"{base}/jobs/{job_id}/cancel", 200, key="s11-running-cancel",
                         payload={"reason": "Stop this synthetic replay after one committed prediction."})
@@ -287,14 +288,45 @@ def run_replay_failure(store, editor, base, body, cancel):
                 "Cancellation changed the persisted prefix or published extra predictions.")
         return receipt, {"preserved_predictions": len(editor.call(path, 200)["items"])}
 
-    require(assert_job(editor, base, receipt, "running")["completed_items"] == 1,
+    job = assert_job(editor, base, receipt, "running")
+    require(job["completed_items"] == 1 and editor.call(path, 200)["items"] == [first],
             "The crashed worker did not leave its previously committed prefix.")
     with store.transaction() as conn:
         scope(conn, tenant)
-        row = conn.execute("SELECT lease_token, requested_by FROM job_runs WHERE tenant_id = %s AND id = %s",
-                           (tenant, job_id)).fetchone()
+        row = conn.execute("""
+            SELECT lease_token, requested_by, lease_expires_at, lease_expires_at > clock_timestamp() AS live
+            FROM job_runs WHERE tenant_id = %s AND id = %s
+        """, (tenant, job_id)).fetchone()
+    require(row["live"], "The replay lease expired before the interrupted snapshot was recorded.")
     stale = DevelopmentLease(tenant, job_id, row["lease_token"], UUID(body["dataset_id"]),
                              UUID(receipt["resource_id"]), row["requested_by"], "inference_batch")
+    return receipt, (job, first, stale, row["lease_expires_at"])
+
+
+def job_attempts(store, tenant, job_id):
+    with store.transaction() as conn:
+        scope(conn, tenant)
+        return [row["outcome"] for row in conn.execute("""
+            SELECT outcome FROM job_attempts WHERE tenant_id = %s AND job_id = %s ORDER BY attempt_no
+        """, (tenant, job_id))]
+
+
+def recover_replay(store, editor, base, receipt, snapshot, queued):
+    job, first, stale, expires_at = snapshot
+    tenant, job_id = stale.tenant, stale.job
+    path = f"{base}/predictions?batch_id={receipt['resource_id']}"
+    require(assert_job(editor, base, receipt, "running") == job
+            and editor.call(path, 200)["items"] == [first]
+            and job_attempts(store, tenant, job_id) == [None],
+            "Restore changed the interrupted replay, its prefix or its open attempt.")
+    with store.transaction() as conn:
+        scope(conn, tenant)
+        row = conn.execute("""
+            SELECT lease_token, lease_expires_at FROM job_runs WHERE tenant_id = %s AND id = %s
+        """, (tenant, job_id)).fetchone()
+        require(row["lease_token"] == stale.token and row["lease_expires_at"] == expires_at,
+                "The stopped worker's lease did not survive restore.")
+
     def replacement_has_lease():
         with store.transaction() as conn:
             scope(conn, tenant)
@@ -303,26 +335,34 @@ def run_replay_failure(store, editor, base, body, cancel):
                   AND lease_token <> %s AND lease_expires_at > clock_timestamp()
             """, (tenant, job_id, stale.token)).fetchone()
 
-    # Wait for real DB-clock expiry and check fencing while another worker owns the job.
+    # The queued batch and interrupted replay can be claimed in either order.
+    started = monotonic()
     with process("worker", store):
         wait_for(replacement_has_lease, "No active replacement lease was observed.", LEASE_SECONDS + 15)
         require(not publish(store, stale, error="TEST_STALE_LEASE"), "A stale worker could replace the live lease.")
-        assert_job(editor, base, receipt, "running")
+        require(assert_job(editor, base, receipt, "running")["completed_items"] >= job["completed_items"],
+                "Replacement progress omitted the committed replay prefix.")
         wait_for(lambda: editor.call(f"{base}/jobs/{job_id}", 200)["status"] == "succeeded",
                  "The restarted worker did not finish the expired replay.", 50)
+        wait_for(lambda: editor.call(f"{base}/jobs/{queued['job_id']}", 200)["status"] == "succeeded",
+                 "The restored worker did not finish the queued batch.", 50)
     predictions = editor.call(path, 200)["items"]
     require(predictions[0] == first and [row["ordinal"] for row in predictions] == [1, 2, 3, 4]
             and len({row["cycle_id"] for row in predictions}) == 4,
             "Recovery overwrote the committed prefix, duplicated cycles, or left gaps.")
+    attempts = job_attempts(store, tenant, job_id)
+    require(attempts == ["lease_expired", "succeeded"], "The persisted job attempts did not record recovery.")
     with store.transaction() as conn:
         scope(conn, tenant)
-        attempts = [row["outcome"] for row in conn.execute(
-            "SELECT outcome FROM job_attempts WHERE tenant_id = %s AND job_id = %s ORDER BY attempt_no",
-            (tenant, job_id))]
-    require(attempts == ["lease_expired", "succeeded"], "The persisted job attempts did not record recovery.")
-    return receipt, {"attempts": attempts, "predictions": len(predictions),
-                     "stale_completion_rejected_during_replacement_lease": True,
-                     "elapsed_seconds": round(monotonic() - started, 2)}
+        expired = conn.execute("""
+            SELECT finished_at FROM job_attempts WHERE tenant_id = %s AND job_id = %s AND lease_token = %s
+        """, (tenant, job_id, stale.token)).fetchone()
+        require(expired["finished_at"] >= expires_at, "The replacement expired a still-live lease.")
+    return predictions, {"attempts": attempts, "predictions": len(predictions),
+                         "preserved_predictions": 1, "crossed_backup_restore": True,
+                         "lease_deadline_respected": True,
+                         "stale_completion_rejected_during_replacement_lease": True,
+                         "replacement_elapsed_seconds": round(monotonic() - started, 2)}
 
 
 def check_orphan(store, tenant, asset, profile, source):
@@ -595,8 +635,7 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 )
                 verify_labeled_archive_hidden(viewer, base, saved["training"], training_file_id)
                 export_bytes = verify_export(viewer, outsider, base, other, saved)
-                crash, recovery = run_replay_failure(store, editor, base, replay_body, cancel=False)
-                cancelled, cancellation = run_replay_failure(store, editor, base, replay_body, cancel=True)
+                cancelled, cancellation = interrupt_replay(store, editor, base, replay_body, cancel=True)
                 fit, fitting_cancellation = cancel_development_fit(
                     store, editor, base, saved["experiment"], saved["training"],
                 )
@@ -613,9 +652,7 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                     "annotations": f"label-requests/{requests[0]['id']}/annotations",
                     "monitoring": f"monitoring-runs/{saved['report']}",
                     "cycle_signals": signal_route,
-                    "crash_batch": f"inference-batches/{crash['resource_id']}",
                     "cancelled_batch": f"inference-batches/{cancelled['resource_id']}",
-                    "crash_job": f"jobs/{crash['job_id']}",
                     "cancelled_job": f"jobs/{cancelled['job_id']}",
                     "cancelled_fit": f"experiments/{fit['resource_id']}",
                     "cancelled_fit_job": f"jobs/{fit['job_id']}",
@@ -631,8 +668,19 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 require(inspection["split_protocol_id"] == split_id and inspection["holdout_state"] == "consumed"
                         and len(inspection["labels"]) == 3,
                         "Owner inspection did not return the consumed fixture holdout.")
-                # All source workers have stopped. Leave this real submission in the snapshot.
                 replay_route = f"{base}/inference-batches"
+                baseline = editor.call(replay_route, 202, key="s11-rollback-baseline", payload=body)
+                with process("worker-once", store) as child:
+                    require(child.wait(timeout=45) == 0, "The source worker failed to score the rollback baseline.")
+                assert_job(editor, base, baseline, "succeeded")
+                source_rows = editor.call(f"{base}/predictions?batch_id={baseline['resource_id']}", 200)["items"]
+                require(len(source_rows) == 4, "The rollback baseline did not score every fixture cycle.")
+                crash, crash_snapshot = interrupt_replay(store, editor, base, replay_body)
+                for name, path in (("crash_batch", f"inference-batches/{crash['resource_id']}"),
+                                   ("crash_job", f"jobs/{crash['job_id']}")):
+                    paths[name] = path
+                    before[name] = editor.call(f"{base}/{path}", 200)
+                # All source workers have stopped. Leave this real submission in the snapshot.
                 queued_key = "s11-queued-before-backup"
                 queued = editor.call(replay_route, 202, key=queued_key, payload=body)
                 queued_job = assert_job(editor, base, queued, "queued")
@@ -656,7 +704,7 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 outsider.call(f"/api/v1/tenants/{other}/predictions/{saved['prediction']}", 404)
                 pending_sign_in = Client(API_ORIGIN)
                 pending_sign_in.csrf = pending_sign_in.call("/api/v1/auth/csrf", 200)["csrf_token"]
-                print("S11 passed real worker termination, natural lease recovery and cancellation.",
+                print("S11 passed cooperative cancellation and stopped the replay worker before backup.",
                       flush=True)
 
             restored, backup = backup_restore(
@@ -708,29 +756,27 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 restored_batch = editor.call(f"{replay_route}/{queued['resource_id']}", 200)
                 require(restored_batch["deployment_id"] == before["crash_batch"]["deployment_id"],
                         "The restored queued batch lost its pinned rollback deployment.")
-                with process("worker-once", restored) as child:
-                    require(child.wait(timeout=45) == 0, "The worker failed to score restored artifacts.")
-                assert_job(editor, base, queued, "succeeded")
+                resumed_rows, recovery = recover_replay(restored, editor, base, crash, crash_snapshot, queued)
+                print("S11 recovered the interrupted replay and scored the queued batch after restore.", flush=True)
                 event_id, topic, payload = next_event(editor, base, latest_cursor)
                 require(event_id > latest_cursor and topic == "job.updated"
-                        and payload.get("job_id") == queued["job_id"] and payload.get("status") == "running",
+                        and payload.get("job_id") in (queued["job_id"], crash["job_id"])
+                        and payload.get("status") == "running",
                         "The restored event sequence did not continue with the worker claim.")
-                with restored.transaction() as conn:
-                    scope(conn, tenant)
-                    queued_attempts = [row["outcome"] for row in conn.execute("""
-                        SELECT outcome FROM job_attempts WHERE tenant_id = %s AND job_id = %s ORDER BY attempt_no
-                    """, (tenant, UUID(queued["job_id"])))]
+                queued_attempts = job_attempts(restored, tenant, UUID(queued["job_id"]))
                 require(queued_attempts == ["succeeded"], "The restored queued job did not use one successful attempt.")
-                old_rows = editor.call(f"{base}/predictions?batch_id={crash['resource_id']}", 200)["items"]
                 new_rows = editor.call(queued_predictions, 200)["items"]
-                require(len(old_rows) == len(new_rows) == 4 and all(
-                    all(old[key] == new[key] for key in ("cycle_id", "model_id", "predicted_class", "probabilities", "explanation"))
-                    for old, new in zip(old_rows, new_rows, strict=True)
-                ), "Restored batch scoring did not reproduce the original predictions.")
+                parity_fields = ("cycle_id", "model_id", "predicted_class", "probabilities", "explanation")
+                for restored_rows in (resumed_rows, new_rows):
+                    require(len(restored_rows) == len(source_rows) and all(
+                        all(source[key] == restored_prediction[key] for key in parity_fields)
+                        for source, restored_prediction in zip(source_rows, restored_rows, strict=True)
+                    ), "Restored serving did not reproduce the original rollback baseline predictions.")
                 restored_browser = browser({"password": ids["password"], "tenant": ids["tenant"],
                                             "report": saved["report"], "origin": restored_origin,
                                             "dataset": saved["dataset"], "batch": saved["batch"],
-                                            "recoveredBatch": queued["resource_id"], "testInput": str(test_input),
+                                            "recoveredBatch": queued["resource_id"], "resumedReplay": crash["resource_id"],
+                                            "testInput": str(test_input),
                                             "screenshotFolder": screenshot_folder}, "restored")
                 viewer.call(inspection_route, 403, **inspection_args)
                 editor.call(inspection_route, 403, **inspection_args)

@@ -64,6 +64,8 @@ The December 26 native run used the same generated dataset design with five deve
 
 The queued-work recovery run reproduced those development scores with the same dataset design. Its two-thread job completed 12 fits in 4.70 seconds of supervised wall time and peaked at 131.61 MiB in the fitting process. The restored worker completed the pre-backup inference submission with the frozen rollback model and reproduced all four predictions and their explanations. The receipt identifies the generated training and serving archives by SHA-256 and records the frozen model and split hashes. [Queued-work recovery evidence](native-recovery.md#queued-work-recovery)
 
+The interrupted-replay recovery run used the same generated fixtures and five development cycles per class. It reproduced the reported macro F1 and balanced accuracy for all three candidates. The two-thread job completed 12 fits in 11.81 seconds of supervised wall time and reached 125.96 MiB peak fitting-process memory. Both frozen evaluations remained exploratory. Restored replay and batch serving reproduced four baseline predictions, including model probabilities and explanations. The private receipt records the configuration, source and split digests, frozen model digests and host measurements. [Interrupted replay verification](native-recovery.md#interrupted-replay-across-backup-and-restore)
+
 ## Native verification
 
 On Windows with Python 3.12.10, scikit-learn 1.8.0 and PostgreSQL 17.12, a 90-second, two-thread run completed 12 fits. The supervised stage took 5.33 seconds and the fitting process peaked at 131.58 MiB. The earlier 30-second trial reached the enforced deadline on this host.

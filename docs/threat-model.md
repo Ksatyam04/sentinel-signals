@@ -11,6 +11,7 @@ The native workbench trusts the Windows operator, PostgreSQL service, migration 
 | Holdout exposure or incorrect provenance | Client uploads cannot grant official-reference status. Cycle reads omit source labels, and raw archive download requires an exchange archive with explicitly unlabeled validated cycles. The owner-only inspection operation records exposure, and the registry reserves canonical groups under a lock. `registry-test` checks aliases, repackaging, reseeding and one-time final reservations with generated fixtures. |
 | Export exposure and spreadsheet formulas | The inference CSV checks membership and batch ownership, uses private attachment headers, includes only accepted operational labels, and neutralizes formula-leading text. The normal JSON prediction read preserves exact cycle identifiers. |
 | Data exposure through recovery media | The drill copies only referenced artifacts into an isolated directory, checks their hashes, restores forced RLS and verifies access before serving from the restored copy. Screenshots and receipts stay in ignored local storage. |
+| Reactivation of a signed-out session after backup | The restore transaction revokes every copied active session and clears pending sign-in challenges before the API opens. Users sign in again to recover authorized receipts and event cursors. |
 
 ## Open verification boundaries
 

@@ -164,21 +164,27 @@ def backup_restore(migration, store, folder, parked, tenants, target_migration, 
     restore_sql = folder / "restore.sql"
     require(postgres_tool("pg_restore", migration, "--no-owner", f"--file={restore_sql}", str(dump)) == 0,
             "pg_restore could not render the disposable schema dump.")
-    policy_sql = folder / "restore-rls.sql"
+    security_sql = folder / "restore-security.sql"
+    security = f"""
+        {force}
+        UPDATE "{store.schema}".auth_sessions SET revoked_at = clock_timestamp()
+        WHERE revoked_at IS NULL;
+        DELETE FROM "{store.schema}".preauth_csrf;
+    """
     restore_args = ("-X", "--quiet", "--set=ON_ERROR_STOP=1", "--single-transaction",
-                    f"--file={restore_sql}", f"--file={policy_sql}")
+                    f"--file={restore_sql}", f"--file={security_sql}")
     if not separate:
         sql(migration, f'ALTER SCHEMA "{store.schema}" RENAME TO "{parked}";', "park disposable recovery source")
     # Inject an ordinary DDL failure after the dump is loaded. The target must stay empty.
-    # FORCE must commit with the restored data, including on a retry after a failed restore.
-    policy_sql.write_text(force + "\n" + force_statements(store.schema, ('"missing_restore_fixture"',)) + "\n",
-                          encoding="utf-8")
+    # FORCE and session invalidation must commit with the restored data.
+    security_sql.write_text(security + force_statements(store.schema, ('"missing_restore_fixture"',)) + "\n",
+                            encoding="utf-8")
     require(postgres_tool("psql", target_migration, *restore_args) == 3,
             "The restore with an invalid policy statement did not fail as expected.")
     require(sql(target_migration, f"SELECT to_regnamespace({literal(store.schema)}) IS NULL;",
                 "check the failed restore left no schema", read_only=True) == "t",
             "A failed policy restore left a visible target schema.")
-    policy_sql.write_text(force + "\n", encoding="utf-8")
+    security_sql.write_text(security, encoding="utf-8")
     require(postgres_tool("psql", target_migration, *restore_args) == 0, "The atomic schema and policy restore failed.")
     require(forced_tables(target_migration, store.schema) == tables, "The restored forced RLS catalog differs from the source.")
     verify_catalog(target_runtime, store.schema)
@@ -544,10 +550,14 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                         "mode": "batch", "acknowledge_external_domain": True}
                 replay_body = {**body, "mode": "paced_replay", "replay_interval_ms": 5000}
                 editor, outsider, viewer, owner = (Client(API_ORIGIN) for _ in range(4))
-                editor.login("editor@s04.example.com", ids["password"])
-                outsider.login("owner@s04.example.com", ids["password"])
-                viewer.login("viewer@s04.example.com", ids["password"])
-                owner.login("owner@s11.example.com", ids["password"])
+                identities = (
+                    (editor, "editor@s04.example.com"),
+                    (outsider, "owner@s04.example.com"),
+                    (viewer, "viewer@s04.example.com"),
+                    (owner, "owner@s11.example.com"),
+                )
+                for client, email in identities:
+                    client.login(email, ids["password"])
                 signal_route, archive_id, archive_bytes, training_file_id = verify_signals(
                     store, tenant, viewer, outsider, base, other, saved,
                 )
@@ -601,6 +611,8 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 outsider.call(f"{base}/models/{saved['model']}", 403)
                 outsider.call(f"/api/v1/tenants/{other}/models/{saved['model']}", 404)
                 outsider.call(f"/api/v1/tenants/{other}/predictions/{saved['prediction']}", 404)
+                pending_sign_in = Client(API_ORIGIN)
+                pending_sign_in.csrf = pending_sign_in.call("/api/v1/auth/csrf", 200)["csrf_token"]
                 print("S11 passed real worker termination, natural lease recovery and cancellation.",
                       flush=True)
 
@@ -611,7 +623,19 @@ def run_drill(migration, runtime, target_migration, target_runtime):
             require(migrate(target_migration, target_runtime, schema) == "current", "Restored migration history differs.")
             # Reopening on the other allowed loopback origin avoids Windows TIME_WAIT on 8103.
             with api_process(restored, port=5103) as restored_origin:
-                editor.url = outsider.url = viewer.url = owner.url = restored_origin
+                pending_sign_in.url = restored_origin
+                pending = pending_sign_in.call("/api/v1/auth/login", 403, payload={
+                    "email": "viewer@s04.example.com", "password": ids["password"],
+                })
+                require(pending["code"] == "CSRF_DENIED", "Restore accepted a pre-backup sign-in challenge.")
+                for client, email in identities:
+                    client.url = restored_origin
+                    prior = client.call("/api/v1/me", 401)
+                    require(prior["code"] == "AUTHENTICATION_REQUIRED", "Restore accepted a pre-backup session.")
+                editor.call(f"{base}/events", 401)
+                owner.call(inspection_route, 401, **inspection_args)
+                for client, email in identities:
+                    client.login(email, ids["password"])
                 verify_download(viewer, base, archive_id, archive_bytes)
                 verify_labeled_archive_hidden(viewer, base, saved["training"], training_file_id)
                 require(verify_export(viewer, outsider, base, other, saved) == export_bytes,
@@ -676,6 +700,8 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                       "authorized_prediction_csv_verified_before_and_after_restore": True,
                       "sealed_training_archive_download_denied": True,
                       "restored_event_cursor_continued": True,
+                      "restored_sessions_required_fresh_sign_in": True,
+                      "restored_pending_sign_in_challenge_denied": True,
                       "restored_event_tenant_scope_verified": True,
                       "restored_rollback_activation_used": True,
                       "signal_archive_hash_mismatch_rejected": True,

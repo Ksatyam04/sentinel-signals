@@ -58,6 +58,8 @@ The December 25 native drill again measured macro F1 of 0.167, 0.330 and 0.389 a
 
 The holdout recovery rerun reproduced those scores on the same generated workload. Its 12 fits took 12.33 seconds of supervised wall time and peaked at 131.91 MiB. The restored release kept the generated holdout consumed and rejected confirmatory scoring on a reseeded split because the native cycles already had exposure records. [Holdout verification after restore](native-recovery.md#holdout-verification-after-restore)
 
+The session-invalidation rerun reproduced the three out-of-fold scores with five development cycles per class. Its two-thread job completed 12 fits in 11.78 seconds of supervised wall time and peaked at 131.07 MiB. After fresh sign-in, the restored rollback activation reproduced all four predictions and explanations, and the reseeded split remained ineligible for confirmatory scoring. [Native restore evidence](native-recovery.md#session-invalidation-on-restore)
+
 ## Native verification
 
 On Windows with Python 3.12.10, scikit-learn 1.8.0 and PostgreSQL 17.12, a 90-second, two-thread run completed 12 fits. The supervised stage took 5.33 seconds and the fitting process peaked at 131.58 MiB. The earlier 30-second trial reached the enforced deadline on this host.

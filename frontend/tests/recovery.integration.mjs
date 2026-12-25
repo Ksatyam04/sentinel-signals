@@ -130,6 +130,12 @@ try {
     stage = 'downloading predictions as a viewer after restore';
     await viewer.goto('/inference?batch=' + data.batch);
     await verifyPredictionDownload(viewer, data.batch);
+    stage = 'viewing the batch queued before backup and scored after restore';
+    await viewer.goto('/inference?batch=' + data.recoveredBatch);
+    await viewer.getByText('Succeeded', { exact: true }).waitFor();
+    await viewer.getByRole('link', { name: 'Download saved predictions (CSV)', exact: true }).waitFor();
+    assert.equal((await call(viewer, '/inference-batches/' + data.recoveredBatch)).prediction_count, 4);
+    await shot(viewer, 'restored-queued-batch-mobile');
     console.log(JSON.stringify({ screenshots: shots }));
   } else {
     stage = 'registering the generated external-domain fixture';

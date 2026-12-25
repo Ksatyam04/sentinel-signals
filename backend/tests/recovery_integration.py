@@ -116,6 +116,10 @@ def force_statements(schema, tables, mode="FORCE"):
 
 
 def native_restore_logins(migration, runtime):
+    require(sql(migration, f"""
+        SELECT EXISTS (SELECT FROM pg_database WHERE datname = {literal(RECOVERY_RESTORE_DATABASE)});
+    """, "check the dedicated restore database exists", read_only=True) == "t",
+            f"Preprovisioned restore database {RECOVERY_RESTORE_DATABASE} is absent on the configured native service.")
     target_migration = replace(migration, database=RECOVERY_RESTORE_DATABASE)
     target_runtime = replace(runtime, database=RECOVERY_RESTORE_DATABASE)
     for login in (target_migration, target_runtime):
@@ -627,6 +631,14 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 require(inspection["split_protocol_id"] == split_id and inspection["holdout_state"] == "consumed"
                         and len(inspection["labels"]) == 3,
                         "Owner inspection did not return the consumed fixture holdout.")
+                # All source workers have stopped. Leave this real submission in the snapshot.
+                replay_route = f"{base}/inference-batches"
+                queued_key = "s11-queued-before-backup"
+                queued = editor.call(replay_route, 202, key=queued_key, payload=body)
+                queued_job = assert_job(editor, base, queued, "queued")
+                queued_predictions = f"{base}/predictions?batch_id={queued['resource_id']}"
+                require(queued_job["completed_items"] == 0 and not editor.call(queued_predictions, 200)["items"],
+                        "The pre-backup batch already had published work.")
                 with store.transaction() as conn:
                     scope(conn, tenant)
                     recent = conn.execute("""
@@ -635,7 +647,10 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 require(len(recent) == 2, "Expected two committed events to verify cursor continuity.")
                 latest_cursor, resume_cursor = (row["id"] for row in recent)
                 saved_event = next_event(editor, base, resume_cursor)
-                require(saved_event[0] == latest_cursor, "The pre-backup event cursor did not resume.")
+                require(saved_event[0] == latest_cursor and saved_event[1] == "job.updated"
+                        and saved_event[2].get("job_id") == queued["job_id"]
+                        and saved_event[2].get("status") == "queued",
+                        "The pre-backup event cursor did not resume with the saved job.")
                 outsider.call(f"{base}/models/{saved['model']}", 403)
                 outsider.call(f"/api/v1/tenants/{other}/models/{saved['model']}", 404)
                 outsider.call(f"/api/v1/tenants/{other}/predictions/{saved['prediction']}", 404)
@@ -679,34 +694,44 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 require(foreign_id != saved_event[0] and foreign_topic == "resync_required"
                         and foreign_payload == {"reason": "cursor_unavailable"},
                         "A restored event cursor crossed tenant boundaries.")
-                replay_route = f"{base}/inference-batches"
                 viewer.call(replay_route, 403, key="s11-replay-crash", payload=replay_body)
                 editor.call(replay_route, 403, key="s11-replay-crash", payload=replay_body, csrf=False)
                 replayed = editor.call(replay_route, 202, key="s11-replay-crash", payload=replay_body)
                 require(replayed == crash, "Restoring the database lost the original submission receipt.")
                 conflict = editor.call(replay_route, 409, key="s11-replay-crash", payload=body)
                 require(conflict["code"] == "IDEMPOTENCY_CONFLICT", "The restored key did not reject a changed request.")
-                restored_browser = browser({"password": ids["password"], "tenant": ids["tenant"],
-                                            "report": saved["report"], "origin": restored_origin,
-                                            "dataset": saved["dataset"], "batch": saved["batch"], "testInput": str(test_input),
-                                            "screenshotFolder": screenshot_folder}, "restored")
-                repeated = editor.call(f"{base}/inference-batches", 202, key="s11-restored-scoring", payload=body)
-                event_id, topic, payload = next_event(editor, base, latest_cursor)
-                require(event_id > latest_cursor and topic == "job.updated"
-                        and payload.get("job_id") == repeated["job_id"] and payload.get("status") == "queued",
-                        "The restored event sequence did not continue with the new job.")
-                new_batch = editor.call(f"{replay_route}/{repeated['resource_id']}", 200)
-                require(new_batch["deployment_id"] == before["crash_batch"]["deployment_id"],
-                        "The restored batch did not pin the rolled-back deployment.")
+                require(assert_job(editor, base, queued, "queued") == queued_job
+                        and not editor.call(queued_predictions, 200)["items"],
+                        "A queued submission changed during restore.")
+                require(editor.call(replay_route, 202, key=queued_key, payload=body) == queued,
+                        "Retrying the queued submission after restore returned a different receipt.")
+                restored_batch = editor.call(f"{replay_route}/{queued['resource_id']}", 200)
+                require(restored_batch["deployment_id"] == before["crash_batch"]["deployment_id"],
+                        "The restored queued batch lost its pinned rollback deployment.")
                 with process("worker-once", restored) as child:
                     require(child.wait(timeout=45) == 0, "The worker failed to score restored artifacts.")
-                assert_job(editor, base, repeated, "succeeded")
-                old_rows, new_rows = (editor.call(f"{base}/predictions?batch_id={batch}", 200)["items"]
-                                      for batch in (crash["resource_id"], repeated["resource_id"]))
+                assert_job(editor, base, queued, "succeeded")
+                event_id, topic, payload = next_event(editor, base, latest_cursor)
+                require(event_id > latest_cursor and topic == "job.updated"
+                        and payload.get("job_id") == queued["job_id"] and payload.get("status") == "running",
+                        "The restored event sequence did not continue with the worker claim.")
+                with restored.transaction() as conn:
+                    scope(conn, tenant)
+                    queued_attempts = [row["outcome"] for row in conn.execute("""
+                        SELECT outcome FROM job_attempts WHERE tenant_id = %s AND job_id = %s ORDER BY attempt_no
+                    """, (tenant, UUID(queued["job_id"])))]
+                require(queued_attempts == ["succeeded"], "The restored queued job did not use one successful attempt.")
+                old_rows = editor.call(f"{base}/predictions?batch_id={crash['resource_id']}", 200)["items"]
+                new_rows = editor.call(queued_predictions, 200)["items"]
                 require(len(old_rows) == len(new_rows) == 4 and all(
                     all(old[key] == new[key] for key in ("cycle_id", "model_id", "predicted_class", "probabilities", "explanation"))
                     for old, new in zip(old_rows, new_rows, strict=True)
                 ), "Restored batch scoring did not reproduce the original predictions.")
+                restored_browser = browser({"password": ids["password"], "tenant": ids["tenant"],
+                                            "report": saved["report"], "origin": restored_origin,
+                                            "dataset": saved["dataset"], "batch": saved["batch"],
+                                            "recoveredBatch": queued["resource_id"], "testInput": str(test_input),
+                                            "screenshotFolder": screenshot_folder}, "restored")
                 viewer.call(inspection_route, 403, **inspection_args)
                 editor.call(inspection_route, 403, **inspection_args)
                 owner.call(inspection_route, 403, csrf=False, **inspection_args)
@@ -723,6 +748,8 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                       "worker_recovery": recovery, "running_cancellation": cancellation, "backup_restore": backup,
                       "fitting_cancellation": fitting_cancellation,
                       "matched_responses": sorted(after), "restored_prediction_parity_count": len(new_rows),
+                      "restored_queued_job": {"before_backup": "queued", "after_worker": "succeeded",
+                                              "attempts": queued_attempts, "submission_replay_matched": True},
                       "restored_replay": "original receipt, role and CSRF checks, changed payload rejected",
                       "restored_holdout": holdout,
                       "authorized_private_archive_download_verified": True,

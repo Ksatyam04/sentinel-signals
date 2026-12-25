@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 
 const chunks = [];
@@ -74,6 +74,27 @@ async function upload(page, asset, name, format, file) {
   return receipt.resource_id;
 }
 
+async function verifyArchiveDownload(page, dataset) {
+  const record = await call(page, '/datasets/' + dataset);
+  assert.equal(record.status, 'valid');
+  assert.match(record.archive_file_id, /^[0-9a-f-]{36}$/);
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download validated archive', exact: true }).click();
+  const archive = await download;
+  assert.equal(archive.suggestedFilename(), record.archive_file_id + '.zip');
+  assert.deepEqual(await readFile(await archive.path()), await readFile(data.testInput));
+}
+
+async function verifyPredictionDownload(page, batch) {
+  const pending = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download saved predictions (CSV)', exact: true }).click();
+  const file = await pending;
+  assert.equal(file.suggestedFilename(), `predictions-${batch}.csv`);
+  const csv = await readFile(await file.path(), 'utf8');
+  assert.match(csv, /^batch_id,prediction_id,cycle_id,source_cycle_key,/);
+  assert.equal(csv.trimEnd().split('\r\n').length, 5);
+}
+
 async function activate(owner, asset, model, split, reason) {
   await owner.goto(`/models?asset=${asset}&model=${model}`);
   const frozen = await clickSubmission(owner, button(owner, 'Freeze fitted version'), `/models/${model}/freeze`, 200);
@@ -103,6 +124,12 @@ try {
     await viewer.getByText('1 of 4 predictions', { exact: true }).waitFor();
     assert.equal(await button(viewer, 'Run comparison').count(), 0);
     await shot(viewer, 'restored-mobile');
+    await viewer.goto('/datasets/' + data.dataset);
+    await verifyArchiveDownload(viewer, data.dataset);
+    await shot(viewer, 'restored-archive-mobile');
+    stage = 'downloading predictions as a viewer after restore';
+    await viewer.goto('/inference?batch=' + data.batch);
+    await verifyPredictionDownload(viewer, data.batch);
     console.log(JSON.stringify({ screenshots: shots }));
   } else {
     stage = 'registering the generated external-domain fixture';
@@ -119,6 +146,7 @@ try {
     const dataset = await upload(editor, asset, 'Generated inference fixture', 'sentinel_long_csv_zip', data.testInput);
     await editor.getByText('Validated native channels (5)').click();
     await editor.getByRole('table', { name: 'Validated native channels' }).getByText('bar', { exact: true }).first().waitFor();
+    await verifyArchiveDownload(editor, dataset);
     await shot(editor, 'validated-upload');
 
     stage = 'inspecting a validated cycle at its native sample times';
@@ -189,6 +217,8 @@ try {
     assert.equal(items.length, 4);
     assert(items.every(row => row.model_id === secondModel));
     const prediction = items[0].id;
+    stage = 'downloading the committed prediction batch';
+    await verifyPredictionDownload(editor, batch);
 
     stage = 'acknowledging, submitting and separately accepting one fixture annotation';
     await editor.goto(`/review?prediction=${prediction}`);

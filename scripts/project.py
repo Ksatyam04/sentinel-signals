@@ -164,16 +164,17 @@ def verify() -> int:
         },
         "recovery_source_sha256": {
             name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
-            for name in ("backend/app/api.py", "backend/app/archives.py", "backend/app/migrate.py",
-                         "backend/app/signals.py", "backend/tests/recovery_integration.py",
-                         "frontend/src/development-experiments.tsx", "frontend/src/live-workbench.tsx",
+            for name in ("backend/app/api.py", "backend/app/archives.py", "backend/app/development_worker.py",
+                         "backend/app/inference_store.py", "backend/app/migrate.py", "backend/app/signals.py",
+                         "backend/app/store.py", "backend/app/validation_store.py", "backend/tests/recovery_integration.py",
+                         "frontend/src/development-experiments.tsx", "frontend/src/inference.tsx", "frontend/src/live-workbench.tsx",
                          "frontend/src/workbench.tsx", "frontend/src/workbench.css",
-                         "frontend/tests/recovery.integration.mjs", "scripts/project.py")
+                         "frontend/tests/recovery.integration.mjs", "scripts/project.py", "scripts/runtime.py")
         },
         "checks": [{"command": command, "exit_code": code} for command, code in stages],
         "artifacts": ["dist/index.html", "dist/health.mjs"] if stages[2][1] == 0 else [],
         "deferred": ["verified reference import", "official-data release evidence",
-                     "tenant file downloads and exports", "separate-database restore"],
+                     "separate-database restore on the configured native service"],
     }
     target = ROOT / "logs" / f"verify-{timestamp:%Y%m%dT%H%M%S.%fZ}.json"
     target.parent.mkdir(exist_ok=True)
@@ -195,8 +196,12 @@ def main() -> int:
                                             "experiment-test", "registry-test", "inference-test", "review-test", "monitoring-test",
                                             "recovery-test", *APPLICATION_MODULES))
     parser.add_argument("--browser", action="store_true", help="Also exercise the built workbench in Chromium.")
+    parser.add_argument("--separate-database", action="store_true",
+                        help="Restore into a preprovisioned empty sentinel_s11_restore on the native service.")
     args = parser.parse_args()
     command = args.command
+    if args.separate_database and command != "recovery-test":
+        parser.error("--separate-database requires recovery-test")
     if args.browser and command not in ("registry-test", "inference-test", "review-test", "monitoring-test"):
         parser.error("--browser requires registry-test, inference-test, review-test or monitoring-test")
     if sys.prefix == sys.base_prefix:
@@ -229,7 +234,10 @@ def main() -> int:
             if not all(importlib.util.find_spec(mod) for mod in ("pyarrow", "sklearn", "threadpoolctl")):
                 raise PrerequisiteError("Install backend/requirements.txt for model-workflow integration checks.")
             module = command.replace("-test", "_integration")
-            return run([sys.executable, "-m", f"backend.tests.{module}", *(["--browser"] if args.browser else [])])
+            flags = ["--browser"] if args.browser else []
+            if args.separate_database:
+                flags.append("--separate-database")
+            return run([sys.executable, "-m", f"backend.tests.{module}", *flags])
         else:
             return launch_application(command)
     except PrerequisiteError as error:

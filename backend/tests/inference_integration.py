@@ -440,7 +440,13 @@ def main(browser=False):
               "pinning, paced recovery, cancellation, archive integrity, simulation, compatibility and tenant authorization.")
         print(f"S08 synthetic verification receipt: {target.relative_to(ROOT)}")
     finally:
-        sql(migration, f'DROP SCHEMA "{schema}" CASCADE;', "disposable S08 schema cleanup")
+        primary_failure = sys.exception()
+        try:
+            sql(migration, f'DROP SCHEMA "{schema}" CASCADE;', "disposable S08 schema cleanup")
+        except PrerequisiteError as cleanup_failure:
+            if primary_failure is None:
+                raise
+            print(cleanup_failure, file=sys.stderr)
 
 
 if __name__ == "__main__":

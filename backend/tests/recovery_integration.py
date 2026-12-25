@@ -1,9 +1,12 @@
 """Exercise a process crash and a database-plus-artifact restore on native PostgreSQL."""
 
 from contextlib import contextmanager
+from csv import DictReader
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import file_digest
 from importlib.metadata import version
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -21,6 +24,7 @@ from uuid import UUID, uuid4
 from backend.app.api import build_app, ready
 from backend.app.database import configured_logins, literal, sql
 from backend.app.development_worker import DevelopmentLease, publish
+from backend.app.inference_store import spreadsheet_cell
 from backend.app.migrate import migrate, schema_path
 from backend.app.seed import seed_workspace
 from backend.app.serve import local_server
@@ -30,7 +34,12 @@ from backend.app.worker import LEASE_SECONDS, scope, work
 from backend.tests.database_integration import verify_catalog
 from backend.tests.experiment_integration import Client, assert_job, fixture
 from backend.tests.validation_integration import require, seed, wait_for
-from scripts.runtime import ROOT, PrerequisiteError, database_environment, database_login, executable, read_local_config
+from scripts.runtime import (
+    DATABASE, DATABASE_PORT, RECOVERY_RESTORE_DATABASE, ROOT, DatabaseLogin, PrerequisiteError,
+    database_environment, executable, inspect_database,
+)
+
+RECOVERY_RUNTIME = "SENTINEL_S11_RUNTIME_CONNECTION"
 
 
 def digest(path):
@@ -40,10 +49,15 @@ def digest(path):
 
 @contextmanager
 def process(kind, store, port=8103):
+    env = os.environ.copy()
+    env[RECOVERY_RUNTIME] = json.dumps({
+        "username": store.login.username, "password": store.login.password,
+        "database": store.login.database, "port": store.login.port,
+    })
     with subprocess.Popen(
         [sys.executable, "-B", "-m", "backend.tests.recovery_integration", kind, store.schema, str(store.artifacts),
          str(port)],
-        cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ) as child:
         try:
@@ -76,7 +90,7 @@ def api_process(store, port=8103):
         yield origin
 
 
-def backup_tool(name, login, *arguments):
+def postgres_tool(name, login, *arguments):
     program = Path(executable("psql")).with_name(f"{name}.exe" if sys.platform == "win32" else name)
     try:
         result = subprocess.run(
@@ -86,7 +100,7 @@ def backup_tool(name, login, *arguments):
         )
     except (OSError, subprocess.SubprocessError):
         raise PrerequisiteError(f"{name} could not run for the isolated recovery drill.") from None
-    require(result.returncode == 0, f"{name} failed in the isolated recovery drill (exit {result.returncode}).")
+    return result.returncode
 
 
 def forced_tables(login, schema):
@@ -96,27 +110,48 @@ def forced_tables(login, schema):
     """, "recovery schema catalog", read_only=True).splitlines()
 
 
-def set_force(login, schema, tables, mode):
-    statements = "\n".join(f'ALTER TABLE "{schema}".{table} {mode} ROW LEVEL SECURITY;' for table in tables)
-    sql(login, f"BEGIN;\n{statements}\nCOMMIT;", "isolated recovery FORCE RLS setup")
+def force_statements(schema, tables, mode="FORCE"):
+    return "\n".join(f'ALTER TABLE "{schema}".{table} {mode} ROW LEVEL SECURITY;' for table in tables)
 
 
-def backup_restore(migration, store, folder, parked, tenants):
+def native_restore_logins(migration, runtime):
+    target_migration = replace(migration, database=RECOVERY_RESTORE_DATABASE)
+    target_runtime = replace(runtime, database=RECOVERY_RESTORE_DATABASE)
+    for login in (target_migration, target_runtime):
+        require(inspect_database(login, "preprovisioned S11 restore database")["ordinary"],
+                "The preprovisioned S11 restore database requires ordinary logins.")
+    require(sql(target_migration, """
+            SELECT NOT EXISTS (
+                SELECT FROM pg_namespace WHERE nspname NOT IN ('public', 'information_schema')
+                  AND nspname !~ '^pg_'
+            ) AND NOT EXISTS (
+                SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace
+            ) AND has_database_privilege(current_database(), 'CREATE');
+        """, "verify the dedicated restore database is empty", read_only=True) == "t",
+            "The dedicated restore database must be empty and grant the existing migration role CREATE.")
+    return target_migration, target_runtime
+
+
+def backup_restore(migration, store, folder, parked, tenants, target_migration, target_runtime):
+    separate = migration.database != target_migration.database
     # The API and worker are stopped. The ordinary migration owner can dump this
     # throwaway schema after suspending FORCE for its owner; runtime RLS stays enabled.
     tables = forced_tables(migration, store.schema)
     require(len(tables) == 25, "The isolated schema does not have the expected forced RLS tables.")
     dump = folder / "sentinel.dump"
-    set_force(migration, store.schema, tables, "NO FORCE")
+    force = force_statements(store.schema, tables)
+    sql(migration, f"BEGIN;\n{force_statements(store.schema, tables, 'NO FORCE')}\nCOMMIT;",
+        "temporarily allow the disposable schema owner to dump rows")
     try:
-        backup_tool("pg_dump", migration, "--format=custom", "--strict-names",
-                    f"--schema={store.schema}", f"--file={dump}")
+        require(postgres_tool("pg_dump", migration, "--format=custom", "--strict-names",
+                              f"--schema={store.schema}", f"--file={dump}") == 0,
+                "pg_dump failed for the disposable recovery schema.")
     finally:
-        set_force(migration, store.schema, tables, "FORCE")
+        sql(migration, f"BEGIN;\n{force}\nCOMMIT;", "restore FORCE RLS on the disposable source schema")
 
     manifest = artifact_manifest(store, tenants)
     backup = folder / "backup-files"
-    restored = Store(store.login, store.schema, folder / "restored-files")
+    restored = Store(target_runtime, store.schema, folder / "restored-files")
     for key, sha256 in manifest.items():
         for root, source in ((backup, store.artifacts), (restored.artifacts, backup)):
             target = root / key
@@ -126,15 +161,33 @@ def backup_restore(migration, store, folder, parked, tenants):
 
     # Restore into an empty namespace with the same name so SECURITY DEFINER paths
     # and foreign keys resolve without editing the dump. The parked schema holds the source.
-    sql(migration, f'ALTER SCHEMA "{store.schema}" RENAME TO "{parked}";', "park disposable recovery source")
-    backup_tool("pg_restore", migration, "--dbname=sentinel_dev", "--no-owner", "--single-transaction", str(dump))
-    set_force(migration, store.schema, tables, "FORCE")
-    require(forced_tables(migration, store.schema) == tables, "The restored forced RLS catalog differs from the source.")
-    verify_catalog(store.login, store.schema)
+    restore_sql = folder / "restore.sql"
+    require(postgres_tool("pg_restore", migration, "--no-owner", f"--file={restore_sql}", str(dump)) == 0,
+            "pg_restore could not render the disposable schema dump.")
+    policy_sql = folder / "restore-rls.sql"
+    restore_args = ("-X", "--quiet", "--set=ON_ERROR_STOP=1", "--single-transaction",
+                    f"--file={restore_sql}", f"--file={policy_sql}")
+    if not separate:
+        sql(migration, f'ALTER SCHEMA "{store.schema}" RENAME TO "{parked}";', "park disposable recovery source")
+    # Inject an ordinary DDL failure after the dump is loaded. The target must stay empty.
+    # FORCE must commit with the restored data, including on a retry after a failed restore.
+    policy_sql.write_text(force + "\n" + force_statements(store.schema, ('"missing_restore_fixture"',)) + "\n",
+                          encoding="utf-8")
+    require(postgres_tool("psql", target_migration, *restore_args) == 3,
+            "The restore with an invalid policy statement did not fail as expected.")
+    require(sql(target_migration, f"SELECT to_regnamespace({literal(store.schema)}) IS NULL;",
+                "check the failed restore left no schema", read_only=True) == "t",
+            "A failed policy restore left a visible target schema.")
+    policy_sql.write_text(force + "\n", encoding="utf-8")
+    require(postgres_tool("psql", target_migration, *restore_args) == 0, "The atomic schema and policy restore failed.")
+    require(forced_tables(target_migration, store.schema) == tables, "The restored forced RLS catalog differs from the source.")
+    verify_catalog(target_runtime, store.schema)
     require(artifact_manifest(restored, tenants) == manifest, "Restored file catalog did not match the backup.")
     return restored, {"database_dump_sha256": digest(dump), "verified_artifacts": len(manifest),
                       "artifact_sha256": sorted(manifest.values()),
-                      "forced_rls_tables": len(tables)}
+                      "forced_rls_tables": len(tables), "failed_policy_restore_rolled_back": True,
+                      "source_database": migration.database, "restore_database": target_migration.database,
+                      "separate_database": separate}
 
 
 def artifact_manifest(store, tenants):
@@ -258,6 +311,95 @@ def check_orphan(store, tenant, asset, profile, source):
     return staged.path.relative_to(store.artifacts)
 
 
+def cancel_development_fit(store, editor, base, experiment, training):
+    previous = editor.call(f"{base}/experiments/{experiment}", 200)
+    tenant = UUID(base.rsplit("/", 1)[1])
+    # The walkthrough consumed its split for exploratory scoring. Reproduce the same
+    # development partition without moving any group between development and holdout.
+    split = editor.call(f"{base}/split-protocols", 201, key="s11-cancellation-split", payload={
+        "dataset_id": training, "method": "cycle_stratified", "seed": 447, "holdout_fraction": 0.2, "cv_folds": 3,
+    })
+    require(split["assignment_sha256"] == previous["development_report"]["lineage"]["split_sha256"],
+            "The cancellation fixture did not reproduce the original partition.")
+    existing_files = set((store.artifacts / str(tenant)).iterdir())
+    # Give the fixture a window to cancel after a real fit step, using the existing search bounds.
+    receipt = editor.call(f"{base}/experiments", 202, key="s11-cancel-running-fit", payload={
+        "feature_set_id": previous["feature_set_id"], "split_protocol_id": split["id"],
+        "candidates": [{"algorithm": "random_forest", "n_estimators": 128, "max_depth": depth}
+                       for depth in range(4, 9)],
+        "resource_budget": {"cpu_threads": 2, "max_seconds": 90, "max_candidates": 5},
+    })
+    started = monotonic()
+    with process("worker-once", store) as child:
+        wait_for(lambda: next(store.artifacts.glob("job-*/step-1"), None),
+                 "No completed fit step was observed before cancellation.")
+        job = assert_job(editor, base, receipt, "running")
+        require(job["stage"] == "Fitting development candidates", "The fitting job was not in its native fit stage.")
+        editor.call(f"{base}/jobs/{receipt['job_id']}/cancel", 200, key="s11-stop-running-fit",
+                    payload={"reason": "Cancel after observing a generated development fit step."})
+        require(child.wait(timeout=15) == 0, "The worker did not exit cleanly after fitting cancellation.")
+    assert_job(editor, base, receipt, "cancelled")
+    result = editor.call(f"{base}/experiments/{receipt['resource_id']}", 200)
+    require(result["candidate_model_ids"] == [] and result["development_report"] is None,
+            "A cancelled fit published models or a development report.")
+    require(set((store.artifacts / str(tenant)).iterdir()) == existing_files
+            and not list(store.artifacts.glob("job-*")), "A cancelled fit left staged model files or scratch state.")
+    with store.transaction() as conn:
+        scope(conn, tenant)
+        exposure = conn.execute("""
+            SELECT exposure_kind, count(*) AS groups FROM sentinel_evaluation_exposures
+            WHERE tenant_id = %s AND job_id = %s GROUP BY exposure_kind
+        """, (tenant, UUID(receipt["job_id"]))).fetchall()
+    require(exposure == [{"exposure_kind": "development", "groups": 15}],
+            "Fitting cancellation changed development exposure or opened the holdout.")
+    return receipt, {"real_fit_step_observed": True, "published_candidates": len(result["candidate_model_ids"]),
+                     "retained_development_groups": exposure[0]["groups"],
+                     "elapsed_seconds": round(monotonic() - started, 2)}
+
+
+def verify_download(viewer, base, file_id, expected):
+    with viewer.opener.open(Request(f"{viewer.url}{base}/files/{file_id}"), timeout=20) as response:
+        require(response.status == 200 and response.read() == expected
+                and response.headers.get_content_type() == "application/octet-stream"
+                and response.headers.get("Cache-Control") == "no-store"
+                and response.headers.get("Content-Disposition") == f'attachment; filename="{file_id}.zip"',
+                "The authenticated download changed its bytes or private attachment headers.")
+
+
+def verify_export(viewer, outsider, base, other, saved):
+    batch = saved["batch"]
+    suffix = f"/inference-batches/{batch}/predictions.csv"
+    Client(viewer.url).call(base + suffix, 401)
+    outsider.call(base + suffix, 403)
+    outsider.call(f"/api/v1/tenants/{other}{suffix}", 404)
+    with viewer.opener.open(Request(viewer.url + base + suffix), timeout=20) as response:
+        require(response.status == 200 and response.headers.get_content_type() == "text/csv"
+                and response.headers.get("Cache-Control") == "no-store"
+                and response.headers.get("Content-Disposition") == f'attachment; filename="predictions-{batch}.csv"',
+                "The prediction export did not use private CSV attachment headers.")
+        content = response.read()
+    rows = list(DictReader(StringIO(content.decode("utf-8"), newline="")))
+    predictions = viewer.call(f"{base}/predictions?batch_id={batch}", 200)["items"]
+    dataset = viewer.call(f"{base}/datasets/{saved['dataset']}", 200)
+    model = viewer.call(f"{base}/models/{predictions[0]['model_id']}", 200)
+    require(len(rows) == len(predictions) == 4 and all(
+        row["prediction_id"] == prediction["id"] and row["model_id"] == prediction["model_id"]
+        and row["source_cycle_key"] == prediction["source_cycle_key"]
+        and row["training_split_sha256"] == model["training_split_sha256"]
+        and row["model_artifact_sha256"] == model["artifact_sha256"] and row["evaluation_scope"] == "exploratory"
+        and row["dataset_sha256"] == dataset["source_sha256"] and row["scope_warning"] == prediction["scope_warning"]
+        and int(row["predicted_class"]) == prediction["predicted_class"]
+        and [float(row[f"probability_{index}"]) for index in range(3)] == prediction["probabilities"]
+        and row["published_at_utc"].endswith("+00:00")
+        and row["accepted_label"] == ("2" if prediction["id"] == saved["prediction"] else "")
+        for row, prediction in zip(rows, predictions, strict=True)
+    ), "The export lost saved prediction order, artifact lineage, scope or accepted labels.")
+    for value in ("=fixture", " +fixture", "-fixture", "@fixture", "\tfixture", "\rfixture", "\nfixture"):
+        require(spreadsheet_cell(value) == "'" + value, "Spreadsheet formula neutralization failed.")
+    require(spreadsheet_cell(-1) == -1, "Spreadsheet protection altered a numeric field.")
+    return content
+
+
 def verify_signals(store, tenant, viewer, outsider, base, other, saved):
     cycles = viewer.call(f"{base}/datasets/{saved['dataset']}/cycles", 200)["items"]
     cycle = next(row for row in cycles if row["source_cycle_key"] == "fixture-cycle-1")["id"]
@@ -288,11 +430,26 @@ def verify_signals(store, tenant, viewer, outsider, base, other, saved):
         scope(conn, tenant)
         file = conn.execute("SELECT file_id FROM sentinel_datasets WHERE tenant_id = %s AND id = %s",
                             (tenant, UUID(saved["dataset"]))).fetchone()
+        training_file = conn.execute("SELECT file_id FROM sentinel_datasets WHERE tenant_id = %s AND id = %s",
+                                     (tenant, UUID(saved["training"]))).fetchone()
+    require(viewer.call(f"{base}/datasets/{saved['training']}", 200)["archive_file_id"] is None,
+            "A labeled training archive advertised an unaudited download.")
+    viewer.call(f"{base}/files/{training_file['file_id']}", 404)
     path = store.archive_path(tenant, file["file_id"])
+    download = f"files/{file['file_id']}"
+    expected_archive = path.read_bytes()
+    verify_download(viewer, base, file["file_id"], expected_archive)
+    Client(viewer.url).call(f"{base}/{download}", 401)
+    outsider.call(f"{base}/{download}", 403)
+    outsider.call(f"/api/v1/tenants/{other}/{download}", 404)
+    viewer.call(f"{base}/files/{uuid4()}", 404)
     with path.open("ab") as archive:
         original_size = archive.tell()
         archive.write(b"S11 integrity fixture")
     try:
+        download_error = viewer.call(f"{base}/{download}", 409)
+        require(download_error["code"] == "ARTIFACT_HASH_MISMATCH",
+                "The download did not refuse bytes that differed from the stored digest.")
         problem = viewer.call(f"{base}/{route}?max_points=100", 409)
         require(problem["code"] == "SIGNAL_HASH_MISMATCH" and "series" not in problem,
                 "The cycle read did not fail closed when the disposable archive changed.")
@@ -301,7 +458,7 @@ def verify_signals(store, tenant, viewer, outsider, base, other, saved):
             archive.truncate(original_size)
     require(viewer.call(f"{base}/{route}?max_points=100", 200) == preview,
             "The restored original no longer returned the same cycle.")
-    return route
+    return route, file["file_id"], expected_archive
 
 
 def browser(data, stage):
@@ -315,8 +472,7 @@ def browser(data, stage):
     return json.loads(result.stdout)
 
 
-def fixture_store():
-    migration, runtime = configured_logins()
+def fixture_schema(migration, runtime):
     schema = f"sentinel_s11_{uuid4().hex}"
     parked = f"{schema}_parked"
     sql(migration, rf"""
@@ -327,15 +483,15 @@ def fixture_store():
         \gexec
         COMMIT;
     """, "disposable S11 schema setup")
-    return migration, runtime, schema, parked
+    return schema, parked
 
 
-def main():
+def run_drill(migration, runtime, target_migration, target_runtime):
     from backend.tests.inference_integration import exchange
 
     stamp = datetime.now(timezone.utc)
     screenshot_folder = f"logs/s11-browser-{stamp:%Y%m%dT%H%M%S.%fZ}"
-    migration, runtime, schema, parked = fixture_store()
+    schema, parked = fixture_schema(migration, runtime)
     try:
         require(migrate(migration, runtime, schema) == "created", "S11 did not migrate a clean schema.")
         require(migrate(migration, runtime, schema) == "current", "S11 migration rerun changed the schema.")
@@ -369,9 +525,15 @@ def main():
                 editor.login("editor@s04.example.com", ids["password"])
                 outsider.login("owner@s04.example.com", ids["password"])
                 viewer.login("viewer@s04.example.com", ids["password"])
-                signal_route = verify_signals(store, tenant, viewer, outsider, base, other, saved)
+                signal_route, archive_id, archive_bytes = verify_signals(
+                    store, tenant, viewer, outsider, base, other, saved,
+                )
+                export_bytes = verify_export(viewer, outsider, base, other, saved)
                 crash, recovery = run_replay_failure(store, editor, base, replay_body, cancel=False)
                 cancelled, cancellation = run_replay_failure(store, editor, base, replay_body, cancel=True)
+                fit, fitting_cancellation = cancel_development_fit(
+                    store, editor, base, saved["experiment"], saved["training"],
+                )
                 orphan = check_orphan(store, tenant, saved["asset"], ids["profile"], training)
                 requests = editor.call(f"{base}/label-requests?prediction_id={saved['prediction']}", 200)["items"]
                 require(len(requests) == 1, "Expected one reviewed fixture label request.")
@@ -388,6 +550,8 @@ def main():
                     "cancelled_batch": f"inference-batches/{cancelled['resource_id']}",
                     "crash_job": f"jobs/{crash['job_id']}",
                     "cancelled_job": f"jobs/{cancelled['job_id']}",
+                    "cancelled_fit": f"experiments/{fit['resource_id']}",
+                    "cancelled_fit_job": f"jobs/{fit['job_id']}",
                 }
                 before = {name: editor.call(f"{base}/{path}", 200) for name, path in paths.items()}
                 with store.transaction() as conn:
@@ -405,17 +569,28 @@ def main():
                 print("S11 passed real worker termination, natural lease recovery and cancellation.",
                       flush=True)
 
-            restored, backup = backup_restore(migration, store, folder, parked, (tenant, other))
+            restored, backup = backup_restore(
+                migration, store, folder, parked, (tenant, other), target_migration, target_runtime,
+            )
             require(not (restored.artifacts / orphan).exists(), "Unreferenced bytes entered the restore.")
-            require(migrate(migration, runtime, schema) == "current", "Restored migration history differs.")
+            require(migrate(target_migration, target_runtime, schema) == "current", "Restored migration history differs.")
             # Reopening on the other allowed loopback origin avoids Windows TIME_WAIT on 8103.
             with api_process(restored, port=5103) as restored_origin:
                 editor.url = outsider.url = viewer.url = restored_origin
+                verify_download(viewer, base, archive_id, archive_bytes)
+                require(verify_export(viewer, outsider, base, other, saved) == export_bytes,
+                        "The restored prediction CSV changed.")
                 after = {name: editor.call(f"{base}/{path}", 200) for name, path in paths.items()}
                 require(before == after, "Persisted responses changed after API restart and restore.")
                 require(next_event(editor, base, resume_cursor) == saved_event,
                         "The restored event stream did not resume at its original cursor.")
                 outsider.call(f"{base}/monitoring-runs/{saved['report']}", 403)
+                outsider.call(f"{base}/events", 403)
+                foreign_base = f"/api/v1/tenants/{other}"
+                foreign_id, foreign_topic, foreign_payload = next_event(outsider, foreign_base, saved_event[0])
+                require(foreign_id != saved_event[0] and foreign_topic == "resync_required"
+                        and foreign_payload == {"reason": "cursor_unavailable"},
+                        "A restored event cursor crossed tenant boundaries.")
                 replay_route = f"{base}/inference-batches"
                 viewer.call(replay_route, 403, key="s11-replay-crash", payload=replay_body)
                 editor.call(replay_route, 403, key="s11-replay-crash", payload=replay_body, csrf=False)
@@ -423,7 +598,9 @@ def main():
                 require(replayed == crash, "Restoring the database lost the original submission receipt.")
                 conflict = editor.call(replay_route, 409, key="s11-replay-crash", payload=body)
                 require(conflict["code"] == "IDEMPOTENCY_CONFLICT", "The restored key did not reject a changed request.")
-                restored_browser = browser({"password": ids["password"], "report": saved["report"], "origin": restored_origin,
+                restored_browser = browser({"password": ids["password"], "tenant": ids["tenant"],
+                                            "report": saved["report"], "origin": restored_origin,
+                                            "dataset": saved["dataset"], "batch": saved["batch"], "testInput": str(test_input),
                                             "screenshotFolder": screenshot_folder}, "restored")
                 repeated = editor.call(f"{base}/inference-batches", 202, key="s11-restored-scoring", payload=body)
                 event_id, topic, payload = next_event(editor, base, latest_cursor)
@@ -448,15 +625,24 @@ def main():
                       "browser": {**saved["evidence"], "restored": restored_browser},
                       "training_source_sha256": digest(training), "inference_source_sha256": digest(test_input),
                       "worker_recovery": recovery, "running_cancellation": cancellation, "backup_restore": backup,
+                      "fitting_cancellation": fitting_cancellation,
                       "matched_responses": sorted(after), "restored_prediction_parity_count": len(new_rows),
                       "restored_replay": "original receipt, role and CSRF checks, changed payload rejected",
+                      "authorized_private_archive_download_verified": True,
+                      "authorized_prediction_csv_verified_before_and_after_restore": True,
+                      "sealed_training_archive_download_denied": True,
                       "restored_event_cursor_continued": True,
+                      "restored_event_tenant_scope_verified": True,
                       "restored_rollback_activation_used": True,
                       "signal_archive_hash_mismatch_rejected": True,
                       "unreferenced_archive_excluded": True}
     finally:
-        sql(migration, f'DROP SCHEMA IF EXISTS "{schema}" CASCADE;\nDROP SCHEMA IF EXISTS "{parked}" CASCADE;',
-            "disposable S11 schema cleanup")
+        try:
+            if target_migration.database != migration.database:
+                sql(target_migration, f'DROP SCHEMA IF EXISTS "{schema}" CASCADE;', "disposable S11 restore cleanup")
+        finally:
+            sql(migration, f'DROP SCHEMA IF EXISTS "{schema}" CASCADE;\nDROP SCHEMA IF EXISTS "{parked}" CASCADE;',
+                "disposable S11 schema cleanup")
     target = ROOT / "logs" / f"s11-recovery-{stamp:%Y%m%dT%H%M%S.%fZ}.json"
     target.parent.mkdir(exist_ok=True)
     target.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -466,13 +652,22 @@ def main():
 if __name__ == "__main__":
     try:
         if len(sys.argv) == 1:
-            main()
+            migration, runtime = configured_logins()
+            run_drill(migration, runtime, migration, runtime)
+        elif sys.argv[1:] == ["--separate-database"]:
+            migration, runtime = configured_logins()
+            run_drill(migration, runtime, *native_restore_logins(migration, runtime))
         else:
             kind, schema, folder, port = sys.argv[1:]
             require(schema.startswith("sentinel_s11_"), "S11 processes require a disposable schema.")
             require(port in ("8103", "5103"), "S11 API processes require an assigned loopback port.")
             schema_path(schema)
-            runtime = database_login(read_local_config(ROOT / ".env.local"), "DATABASE_URL")
+            try:
+                runtime = DatabaseLogin(**json.loads(os.environ.pop(RECOVERY_RUNTIME)))
+            except (TypeError, ValueError, KeyError):
+                raise PrerequisiteError("The recovery child needs an explicit parent connection.") from None
+            require(runtime.database in (DATABASE, RECOVERY_RESTORE_DATABASE) and runtime.port == DATABASE_PORT,
+                    "Unexpected recovery runtime database target.")
             store = Store(runtime, schema, Path(folder))
             if kind in ("worker", "worker-once"):
                 work(store, once=kind == "worker-once")

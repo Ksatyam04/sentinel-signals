@@ -223,6 +223,10 @@ try {
   await unlink(join(folder, 'observe-reconnect'));
   await page.getByRole('heading', { name: 'Validation findings' }).waitFor();
   await page.getByText('SYNTHETIC_DATA', { exact: true }).waitFor();
+  const labeledDataset = await context.request.get(`${base}/datasets/${receipt.resource_id}`);
+  assert.equal(labeledDataset.status(), 200);
+  assert.equal((await labeledDataset.json()).archive_file_id, null);
+  await page.getByRole('link', { name: 'Download validated archive', exact: true }).waitFor({ state: 'hidden' });
   await page.getByText('Validated native channels (5)').click();
   const channels = page.getByRole('table', { name: 'Validated native channels' });
   assert.deepEqual(await channels.locator('tbody tr').allTextContents(), [

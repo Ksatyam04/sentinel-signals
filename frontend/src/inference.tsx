@@ -207,8 +207,8 @@ export function PredictionEvidence({ prediction }: { prediction: Prediction }) {
   </>;
 }
 
-export function BatchDetails({ batch, job, predictions, asset, dataset, back, next, previous }: {
-  batch: Batch; job: ReadState<Job>; predictions: ReadState<PredictionPage>; asset?: Asset; dataset?: Dataset;
+export function BatchDetails({ base, batch, job, predictions, asset, dataset, back, next, previous }: {
+  base: string; batch: Batch; job: ReadState<Job>; predictions: ReadState<PredictionPage>; asset?: Asset; dataset?: Dataset;
   back: boolean; next: (cursor: string) => void; previous: () => void;
 }) {
   const [paused, setPaused] = useState<PredictionPage | null>(null);
@@ -235,6 +235,9 @@ export function BatchDetails({ batch, job, predictions, asset, dataset, back, ne
     </section>
     <section className="panel detail">
       <h2>Cycle predictions</h2>
+      {batch.prediction_count > 0 && <a href={`${base}/inference-batches/${batch.id}/predictions.csv`} download>
+        Download saved predictions (CSV)
+      </a>}
       <p className="muted">Model probabilities are uncalibrated. Measuring accuracy requires accepted human labels.</p>
       <ReadPanel state={page}>{data => <>
         {paced && <button type="button" onClick={() => setPaused(paused ? null : data)}>

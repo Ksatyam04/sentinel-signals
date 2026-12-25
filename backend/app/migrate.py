@@ -5,7 +5,7 @@ import re
 import sys
 
 from backend.app.database import configured_logins, literal, sql
-from scripts.runtime import ROOT, DatabaseLogin, PrerequisiteError
+from scripts.runtime import DATABASE, DATABASE_PORT, RECOVERY_RESTORE_DATABASE, ROOT, DatabaseLogin, PrerequisiteError
 
 
 SHARED = "shared/core.sql"
@@ -44,6 +44,12 @@ def schema_path(schema: str) -> str:
 
 
 def migrate(migration: DatabaseLogin, runtime: DatabaseLogin, schema: str = "public") -> str:
+    target = (migration.database, migration.port)
+    normal = target == (DATABASE, DATABASE_PORT)
+    disposable = (re.fullmatch(r"sentinel_s11_[0-9a-f]{32}", schema) is not None
+                  and target == (RECOVERY_RESTORE_DATABASE, DATABASE_PORT))
+    if target != (runtime.database, runtime.port) or not (normal or disposable):
+        raise PrerequisiteError("Migration and runtime must refer to the same approved database target.")
     shared_hash = migration_sha256(SHARED)
     domain_hash = migration_sha256(DOMAIN)
     auth_hash = migration_sha256(AUTHORIZATION)
@@ -57,7 +63,8 @@ def migrate(migration: DatabaseLogin, runtime: DatabaseLogin, schema: str = "pub
         {schema_path(schema)}
         DO $$
         BEGIN
-            IF current_database() <> 'sentinel_dev' OR current_schema() <> {literal(schema)}
+            IF current_database() <> {literal(migration.database)} OR inet_server_port() <> {migration.port}
+                OR current_schema() <> {literal(schema)}
                 OR current_setting('server_version_num')::int NOT BETWEEN 170000 AND 179999 THEN
                 RAISE EXCEPTION 'Unexpected migration target' USING ERRCODE = '3F000';
             END IF;

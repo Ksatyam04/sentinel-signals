@@ -48,6 +48,7 @@ export interface Finding {
 export interface Dataset extends DatasetRow {
   asset_id: string;
   source_sha256: string;
+  archive_file_id?: string | null;
   validation_job_id: string | null;
   native_schema: {
     schema_key: string;

@@ -26,16 +26,29 @@ ASSET = """
          WHERE d.tenant_id = a.tenant_id AND d.asset_id = a.id AND d.retired_at IS NULL) AS active_model_id
     FROM sentinel_assets a
 """
-DATASET = """
+UNLABELED_ARCHIVE = """
+    d.status = 'valid' AND d.format = 'sentinel_long_csv_zip' AND d.provenance <> 'reference_uci447'
+    AND EXISTS (
+        SELECT 1 FROM sentinel_cycles c WHERE (c.tenant_id, c.dataset_id) = (d.tenant_id, d.id)
+    ) AND NOT EXISTS (
+        SELECT 1 FROM sentinel_cycles c WHERE (c.tenant_id, c.dataset_id) = (d.tenant_id, d.id)
+          AND (c.validation_status <> 'valid' OR c.metadata->'source_pump_leakage' IS DISTINCT FROM 'null'::jsonb)
+    )
+"""
+DATASET = f"""
     SELECT id, asset_id, profile_id, name, format, status, provenance, source_sha256,
-        NULLIF(validation_report, '{}'::jsonb) AS validation, validation_job_id, created_at,
+        CASE WHEN {UNLABELED_ARCHIVE} AND EXISTS (
+            SELECT 1 FROM stored_files f WHERE f.tenant_id = d.tenant_id
+              AND f.id = d.file_id AND f.status = 'available' AND f.mime_type = 'application/zip'
+        ) THEN file_id END AS archive_file_id,
+        NULLIF(validation_report, '{{}}'::jsonb) AS validation, validation_job_id, created_at,
         CASE WHEN status = 'valid' AND manifest ?& ARRAY['schema_key', 'schema_version', 'duration_seconds', 'channels']
             THEN jsonb_build_object(
                 'schema_key', manifest->'schema_key', 'schema_version', manifest->'schema_version',
                 'duration_seconds', manifest->'duration_seconds', 'channels', manifest->'channels'
             )
         END AS native_schema
-    FROM sentinel_datasets
+    FROM sentinel_datasets d
 """
 JOB = """
     SELECT id, kind, status, progress,
@@ -68,6 +81,17 @@ class Problem(Exception):
 
 def not_found() -> Problem:
     return Problem(404, "RESOURCE_NOT_FOUND", "This resource is unavailable in the workspace.")
+
+
+def file_for_download(conn, tenant, file_id):
+    return conn.execute(f"""
+        SELECT f.mime_type, f.sha256, f.size_bytes FROM stored_files f
+        WHERE f.tenant_id = %s AND f.id = %s AND f.status = 'available'
+        AND (f.mime_type <> 'application/zip' OR EXISTS (
+            SELECT 1 FROM sentinel_datasets d WHERE (d.tenant_id, d.file_id) = (f.tenant_id, f.id)
+            AND {UNLABELED_ARCHIVE}
+        ))
+    """, (tenant, file_id)).fetchone()
 
 
 def fetch_one(conn, tenant: UUID, relation: str, record: UUID) -> dict:

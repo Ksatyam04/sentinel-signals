@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 LOOPBACK = "127.0.0.1"
 DATABASE = "sentinel_dev"
 DATABASE_PORT = 5433
+RECOVERY_DATABASES = ("sentinel_s11_source", "sentinel_s11_restore")
+RECOVERY_RESTORE_DATABASE = RECOVERY_DATABASES[1]
 LOCAL_SETTINGS = {
     "APP_ENV": "local",
     "BIND_HOST": LOOPBACK,
@@ -33,6 +35,8 @@ class PrerequisiteError(Exception):
 class DatabaseLogin:
     username: str = field(repr=False)
     password: str = field(repr=False)
+    database: str = field(default=DATABASE, repr=False)
+    port: int = field(default=DATABASE_PORT, repr=False)
 
 
 def read_local_config(path: Path) -> dict[str, str]:
@@ -126,7 +130,7 @@ def database_environment(login: DatabaseLogin, options: str) -> dict[str, str]:
     # Inherited PG* overrides could redirect the connection or change its behavior.
     env = {name: value for name, value in os.environ.items() if not name.upper().startswith("PG")}
     env.update(
-        PGHOST=LOOPBACK, PGPORT=str(DATABASE_PORT), PGDATABASE=DATABASE,
+        PGHOST=LOOPBACK, PGPORT=str(login.port), PGDATABASE=login.database,
         PGUSER=login.username, PGPASSWORD=login.password, PGCONNECT_TIMEOUT="5",
         PGCLIENTENCODING="UTF8", PGOPTIONS=options,
     )
@@ -147,15 +151,15 @@ def inspect_database(login: DatabaseLogin, key: str) -> dict:
     output = capture(
         [executable("psql"), "-X", "--no-password", "--tuples-only", "--no-align",
          "--set=ON_ERROR_STOP=1", "--command", query],
-        f"PostgreSQL check failed for {key} at {LOOPBACK}:{DATABASE_PORT}/{DATABASE}. "
+        f"PostgreSQL check failed for {key} at {LOOPBACK}:{login.port}/{login.database}. "
         "Confirm the existing service and configured login.",
         env=env,
     )
     try:
         result = json.loads(output)
         valid = (
-            result["database"] == DATABASE and result["host"] == LOOPBACK
-            and result["port"] == DATABASE_PORT and 170000 <= result["version"] < 180000
+            result["database"] == login.database and result["host"] == LOOPBACK
+            and result["port"] == login.port and 170000 <= result["version"] < 180000
             and result["read_only"] is True
         )
     except (ValueError, TypeError, KeyError):

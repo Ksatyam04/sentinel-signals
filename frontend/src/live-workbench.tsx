@@ -80,7 +80,7 @@ function SelectedBatch({ base, batchId, assets, datasets, revision, onExpired }:
   const params = new URLSearchParams({ batch_id: batchId, limit: '25' });
   if (cursors.length) params.set('cursor', cursors[cursors.length - 1]);
   const predictions = useRead<PredictionPage>(jobId ? `${base}/predictions?${params}` : null, revision, onExpired, record);
-  return <ReadPanel state={batch}>{item => <BatchDetails batch={item} job={job} predictions={predictions}
+  return <ReadPanel state={batch}>{item => <BatchDetails base={base} batch={item} job={job} predictions={predictions}
     asset={assets.find(asset => asset.id === item.asset_id)} dataset={datasets.find(data => data.id === item.dataset_id)}
     back={cursors.length > 0} previous={() => setCursors(cursors.slice(0, -1))}
     next={cursor => setCursors([...cursors, cursor])} />}</ReadPanel>;
@@ -322,7 +322,8 @@ function useEvents(base: string, refresh: () => void) {
   return connection;
 }
 
-function DatasetDetails({ state, cycles, job }: {
+function DatasetDetails({ apiBase, state, cycles, job }: {
+  apiBase: string;
   state: ReadState<Dataset>; cycles: ReadState<Cycle[]>; job: ReadState<Job>;
 }) {
   const { search } = useLocation();
@@ -335,6 +336,11 @@ function DatasetDetails({ state, cycles, job }: {
           <div><dt>Provenance</dt><dd>{provenanceLabels[dataset.provenance]}</dd></div>
           <div><dt>Original SHA-256</dt><dd><code>{dataset.source_sha256}</code></dd></div>
         </dl>
+        {dataset.archive_file_id && <div className="validation-job">
+          <a href={apiBase + '/files/' + encodeURIComponent(dataset.archive_file_id)} download>
+            Download validated archive
+          </a>
+        </div>}
         {dataset.validation_job_id && <div className="validation-job">
           <Link to={`/jobs/${dataset.validation_job_id}`}>Open validation job</Link>
           <ReadPanel state={job}>{value => <><JobBadge status={value.status} /><JobProgress job={value} worker="unknown" /></>}</ReadPanel>
@@ -466,7 +472,7 @@ function Workspace({ membership, memberships, select, signOut, onExpired }: {
     assetForm={canWrite && knownProfiles && <NewAsset base={base} profiles={knownProfiles} refresh={refresh} />}
     uploadForm={canWrite && knownProfiles && knownAssets &&
       <UploadArchive base={base} profiles={knownProfiles} assets={knownAssets} refresh={refresh} />}
-    datasetDetail={<DatasetDetails state={dataset} cycles={cycles} job={job} />}
+    datasetDetail={<DatasetDetails apiBase={base} state={dataset} cycles={cycles} job={job} />}
     experiments={experimentsOpen && <DevelopmentExperiments base={base} canWrite={canWrite}
       datasets={datasets} dataset={selectedDataset} splits={selectedDataset
         ? developmentSplits : { kind: 'ready', data: [] }} split={activeSplit}

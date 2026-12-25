@@ -838,6 +838,25 @@ paths:
                 $ref: '#/components/schemas/InferenceBatch'
         default:
           $ref: '#/components/responses/ProblemResponse'
+  /api/v1/tenants/{tenant_id}/inference-batches/{batch_id}/predictions.csv:
+    get:
+      operationId: exportBatchPredictions
+      summary: Download saved predictions for one authorized batch
+      description: >-
+        The CSV includes dataset and model lineage, simulation and evaluation scope,
+        uncalibrated class probabilities, and accepted labels where present.
+        Text identifiers that could be interpreted as spreadsheet formulas are escaped.
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/BatchId'
+      responses:
+        '200':
+          description: Private CSV attachment ordered by saved cycle publication order.
+          content:
+            text/csv:
+              schema: {type: string}
+        default:
+          $ref: '#/components/responses/ProblemResponse'
   /api/v1/tenants/{tenant_id}/predictions:
     get:
       operationId: listPredictions
@@ -1194,6 +1213,7 @@ paths:
     get:
       operationId: getArtifact
       summary: Download an authorized available artifact
+      description: ZIP downloads require a validated, unlabeled exchange archive. Holdout inspection uses the owner-only audited operation.
       parameters:
       - $ref: '#/components/parameters/TenantId'
       - name: file_id
@@ -1877,6 +1897,13 @@ components:
         source_sha256:
           type: string
           pattern: ^[0-9a-f]{64}$
+        archive_file_id:
+          description: Original ZIP identifier for an available, validated unlabeled exchange archive.
+          readOnly: true
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
         validation:
           anyOf:
           - $ref: '#/components/schemas/ValidationReport'
@@ -1903,6 +1930,7 @@ components:
       - status
       - provenance
       - source_sha256
+      - archive_file_id
       - validation
       - native_schema
       - validation_job_id

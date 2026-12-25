@@ -1,6 +1,9 @@
 """Compatibility reports, pinned inference submissions and tenant read models."""
 
+import csv
 from dataclasses import asdict
+from datetime import timezone
+from io import StringIO
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -8,9 +11,10 @@ from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 from pydantic import Field, model_validator
 
+from backend.app.archives import ArchiveLimits
 from backend.app.compatibility import Channel, Finding, SensorSchema, assess_compatibility
 from backend.app.experiment_config import INFERENCE_KIND, Input
-from backend.app.experiment_store import dataset_input, enqueue, receipt, schema_for
+from backend.app.experiment_store import dataset_input, enqueue, read_records as experiment_records, receipt, schema_for
 from backend.app.features import EXTRACTOR_VERSION, feature_columns
 from backend.app.registry_store import model_descriptor, model_input
 from backend.app.validation_store import (
@@ -206,3 +210,40 @@ def read_records(conn, tenant, relation, *, record=None, cursor=None, limit=25,
     rows = conn.execute(f"{source} WHERE {' AND '.join(where)} ORDER BY {order}, {alias}.id LIMIT %s",
                         (*inputs, limit + 1)).fetchall()
     return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+
+def spreadsheet_cell(value):
+    if isinstance(value, str) and (
+        value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(("=", "+", "-", "@"))
+    ):
+        return "'" + value
+    return value
+
+
+def prediction_csv(conn, tenant, batch_id):
+    batch = read_records(conn, tenant, "batches", record=batch_id)
+    dataset = fetch_one(conn, tenant, "datasets", batch["dataset_id"])
+    model = experiment_records(conn, tenant, "models", record=batch["model_id"])
+    limit = ArchiveLimits().max_cycles
+    rows = conn.execute(f"""
+        SELECT id, cycle_id, source_cycle_key, predicted_class, probabilities, accepted_label, created_at, scope_warning
+        FROM ({PREDICTIONS} WHERE p.tenant_id = %s AND p.batch_id = %s) prediction
+        ORDER BY COALESCE(ordinal, 0), id LIMIT %s
+    """, (tenant, batch_id, limit + 1)).fetchall()
+    if len(rows) > limit:
+        raise Problem(409, "EXPORT_LIMIT", "The batch exceeds the supported native cycle count.")
+
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(("batch_id", "prediction_id", "cycle_id", "source_cycle_key", "dataset_id", "dataset_sha256",
+                     "dataset_provenance", "model_id", "model_artifact_sha256", "training_split_sha256",
+                     "deployment_id", "mode", "simulation", "evaluation_scope", "scope_warning", "predicted_class",
+                     "probability_0", "probability_1", "probability_2", "accepted_label", "published_at_utc"))
+    for row in rows:
+        writer.writerow((batch_id, row["id"], row["cycle_id"], spreadsheet_cell(row["source_cycle_key"]),
+                         dataset["id"], dataset["source_sha256"], dataset["provenance"], model["id"],
+                         model["artifact_sha256"], model["training_split_sha256"], batch["deployment_id"],
+                         batch["mode"], batch["simulation"], batch["evaluation_scope"],
+                         spreadsheet_cell(row["scope_warning"]), row["predicted_class"], *row["probabilities"],
+                         row["accepted_label"], row["created_at"].astimezone(timezone.utc).isoformat()))
+    return output.getvalue()

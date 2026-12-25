@@ -8,6 +8,7 @@ const { asset, target, unknown, password } = JSON.parse(Buffer.concat(chunks));
 const origin = 'http://127.0.0.1:8103';
 let browser;
 let opened;
+let replayJobUrl;
 let stage = 'starting Chromium';
 try {
   const executablePath = process.env.SENTINEL_TEST_BROWSER;
@@ -43,7 +44,13 @@ try {
   await editor.getByLabel('Processing mode').selectOption('paced_replay');
   await editor.getByLabel('Minimum interval (ms)').fill('2500');
   await editor.getByRole('checkbox', { name: 'I acknowledge the physical scope warning.' }).check();
-  await start.click();
+  const [submission] = await Promise.all([
+    editor.waitForResponse(response => response.request().method() === 'POST' &&
+      response.url().endsWith('/inference-batches') && response.status() === 202),
+    start.click(),
+  ]);
+  const { job_id } = await submission.json();
+  replayJobUrl = new URL(`jobs/${job_id}`, submission.url()).href;
   await editor.waitForURL(/\/inference\?batch=/);
   const replayPath = new URL(editor.url()).pathname + new URL(editor.url()).search;
   await editor.getByRole('heading', { name: 'Paced local replay' }).waitFor();
@@ -103,6 +110,19 @@ try {
   await opened?.screenshot({ path: 'logs/inference-browser-diagnostic.png', fullPage: true }).catch(() => {});
   const sourceLine = error.stack?.match(/inference\.integration\.mjs:(\d+):\d+/)?.[1];
   console.error(`S08 Chromium failed while ${stage}${sourceLine ? ` (test line ${sourceLine})` : ''}.`);
+  if (stage === 'waiting for the replay job to succeed while display stays paused') {
+    try {
+      const status = await opened.request.get(replayJobUrl, { timeout: 3000 });
+      if (status.ok()) {
+        const { status: persisted, completed_items: completed, total_items: total } = await status.json();
+        console.error(`S08 replay at timeout: server ${persisted}, ${completed} of ${total} cycles committed.`);
+      } else {
+        console.error(`S08 replay status read returned HTTP ${status.status()}.`);
+      }
+    } catch {
+      console.error('S08 could not read the persisted replay status after the browser timeout.');
+    }
+  }
   process.exitCode = 1;
 } finally {
   await browser?.close();

@@ -383,6 +383,10 @@ def run_job(store, lease):
             error = supervise(store, lease, workspace, deadline, total, threads)
             if error is not None:
                 return publish(store, lease, error=error)
+            # A short child can exit between heartbeats after a cancellation request.
+            # Check ownership and cancellation before moving any files out of scratch.
+            if not heartbeat(store, lease, total, total):
+                return publish(store, lease, error="LEASE_INTERRUPTED")
             if lease.kind == FEATURE_KIND:
                 artifact = finalize(store, lease.tenant, workspace / "features.parquet", "parquet")
                 return publish(store, lease, total=total, save=lambda conn: save_features(conn, lease, artifact))

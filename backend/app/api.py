@@ -1,6 +1,8 @@
 """Sentinel HTTP API and built workbench on the native loopback origin."""
 
+from hashlib import file_digest
 from pathlib import Path
+from stat import S_ISREG
 from threading import Lock
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -18,6 +20,7 @@ from starlette.datastructures import UploadFile
 from backend.app.archives import EXCHANGE_FORMAT, MATRIX_FORMAT
 from backend.app.auth import Auth, authorize
 from backend.app.events import parse_cursor, read_events, stream
+from backend.app.experiment_artifacts import FORMATS, artifact_path
 from backend.app.experiment_config import ExperimentRequest, FeatureRequest, SplitRequest
 from backend.app.experiment_store import create_split, read_records, submit_experiment, submit_features
 from backend.app.registry_config import DeploymentRequest, EvaluationRequest, FreezeRequest, ReasonRequest, RollbackRequest
@@ -28,12 +31,14 @@ from backend.app.review_store import Acknowledgement, AnnotationInput, Annotatio
 from backend.app.signals import read_signals, signal_source
 from backend.app.store import Store
 from backend.app.validation_store import (
-    MIB, Problem, cancel_validation, create_asset, fetch_one, fetch_page, not_found, stage_archive, submit_archive,
+    MIB, Problem, cancel_validation, create_asset, fetch_one, fetch_page, file_for_download, not_found,
+    stage_archive, submit_archive,
 )
 from scripts.runtime import ROOT
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 PageSize = Annotated[int, Query(ge=1, le=100)]
+ARTIFACT_EXTENSIONS = {"application/zip": "zip", **{mime: ext for ext, mime in FORMATS.items()}}
 
 
 class StrictInput(BaseModel):
@@ -204,6 +209,33 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
             return read_signals(store, tenant_id, cycle_id, source, max_points)
         finally:
             signal_reader.release()
+
+    @tenant_api.get("/files/{file_id}", operation_id="getArtifact", response_class=FileResponse,
+                    responses={200: {"content": {"application/octet-stream": {
+                        "schema": {"type": "string", "format": "binary"},
+                    }}}})
+    def download_artifact(request: Request, tenant_id: UUID, file_id: UUID):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            file = file_for_download(conn, tenant_id, file_id)
+        if file is None or file["mime_type"] not in ARTIFACT_EXTENSIONS:
+            raise not_found()
+
+        extension = ARTIFACT_EXTENSIONS[file["mime_type"]]
+        path = artifact_path(store, tenant_id, file_id, extension)
+        expected = store.artifacts.resolve() / str(tenant_id) / path.name
+        try:
+            if path.resolve(strict=True) != expected:
+                raise Problem(409, "ARTIFACT_UNAVAILABLE", "The stored artifact is unavailable.")
+            info = path.stat()
+            if not S_ISREG(info.st_mode):
+                raise Problem(409, "ARTIFACT_UNAVAILABLE", "The stored artifact is unavailable.")
+            with path.open("rb") as handle:
+                if info.st_size != file["size_bytes"] or file_digest(handle, "sha256").hexdigest() != file["sha256"]:
+                    raise Problem(409, "ARTIFACT_HASH_MISMATCH", "The stored artifact failed its integrity check.")
+        except FileNotFoundError:
+            raise Problem(409, "ARTIFACT_UNAVAILABLE", "The stored artifact is unavailable.") from None
+        return FileResponse(path, stat_result=info, filename=path.name, media_type="application/octet-stream")
 
     def upload_allowance(request, tenant):
         with store.transaction() as conn:
@@ -391,6 +423,16 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
         with store.transaction() as conn:
             authorize(conn, request, tenant_id)
             return inference_store.read_records(conn, tenant_id, "batches", record=batch_id)
+
+    @tenant_api.get("/inference-batches/{batch_id}/predictions.csv", operation_id="exportBatchPredictions",
+                    response_class=Response,
+                    responses={200: {"content": {"text/csv": {"schema": {"type": "string"}}}}})
+    def export_predictions(request: Request, tenant_id: UUID, batch_id: UUID):
+        with store.transaction() as conn:
+            authorize(conn, request, tenant_id)
+            content = inference_store.prediction_csv(conn, tenant_id, batch_id)
+        return Response(content, media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="predictions-{batch_id}.csv"'})
 
     @tenant_api.get("/predictions")
     def predictions(request: Request, tenant_id: UUID, cursor: UUID | None = None, limit: PageSize = 25,

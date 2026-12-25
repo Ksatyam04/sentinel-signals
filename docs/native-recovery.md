@@ -6,17 +6,19 @@ The drill migrates a clean, UUID-named schema and verifies the migration ledger 
 
 The worker process is terminated after the first replay prediction commits. A replacement starts while the lease is live and waits for PostgreSQL's clock to expire it. The drill attempts a stale completion while the replacement holds its active lease. It checks that the original prediction survives, every remaining cycle is published once, and the attempt history includes expiration and success. A separate run requests cancellation while replay is active and checks that the committed prefix survives.
 
+The drill also cancels a development experiment after the supervised subprocess completes a real fit step. It checks for a terminal cancellation, an empty model result, scratch cleanup and retained development exposure. The worker checks for cancellation and renews its lease after the child exits and before finalizing any files. The database transaction still fences publication against cancellation or lease loss during finalization.
+
 ## Backup and restore procedure exercised by the drill
 
 1. Stop the test API and worker so the database rows and artifact set are quiescent.
 2. Capture a custom-format `pg_dump` scoped to the disposable test schema. The configured migration login is an ordinary owner. The test suspends `FORCE ROW LEVEL SECURITY` for that owner in the disposable source while dumping, then reinstates it. The test never performs this change in the installed development schema.
 3. Copy every registered archive, feature file, split manifest and fitted bundle. Verify each content hash against the stored SHA-256. An archive fixture with finalized bytes and a rolled-back transaction has no file pointer or job, so it is excluded from backup.
-4. Park the disposable source schema and restore the dump to a fresh schema under its original name. The original name preserves the security-definer function search paths. Restore files into a different artifact directory and reinstate forced RLS before starting the test API. Check the runtime authorization catalog and verify hashes again.
-5. Reopen the API and built frontend on the allowed 5103 loopback origin to avoid Windows socket reuse delays on 8103. With the ordinary runtime role, compare saved experiment, model, evaluation, deployment, prediction, annotation, monitoring, signal, batch and job responses. Resume the SSE stream from a saved cursor and verify the next event matches the original. Replay an inference submission to retrieve its saved receipt. Verify that a viewer or an editor missing CSRF receives a denial and that a changed payload under the original key returns a conflict.
+4. Park the disposable source schema. Render the dump to a private SQL file and load it under the original schema name to preserve the security-definer function search paths. Apply the saved forced RLS settings in the same `psql --single-transaction` invocation with `ON_ERROR_STOP=1`. The drill first uses an invalid policy statement and checks that the database has no target schema after rollback. It then retries with the correct statements. Use the independent restored artifact directory, check the runtime authorization catalog and verify hashes before starting the test API.
+5. Reopen the API and built frontend on the allowed 5103 loopback origin to avoid Windows socket reuse delays on 8103. With the ordinary runtime role, compare saved experiment, model, evaluation, deployment, prediction, annotation, monitoring, signal, batch and job responses. Resume the SSE stream from a saved cursor and verify the next event matches the original. Check that another tenant cannot subscribe to the restored stream and that using the cursor in its own stream returns a resynchronization notice. Replay an inference submission to retrieve its saved receipt. Verify that a viewer or an editor missing CSRF receives a denial and that a changed payload under the original key returns a conflict.
 6. Open the restored report in Chromium and score a new batch from the restored archive and fitted bundle. Verify that the submission pins the rollback activation, that the restored event sequence advances when the job is queued, and that the new predictions match the prior run for the same cycles, including probabilities and explanations.
 7. Remove only the schemas and working files created for the drill. The synthetic screenshots and sanitized receipt stay in ignored `logs/`.
 
-The configured migration login lacks `CREATEDB`, confirmed by a read-only PostgreSQL role query. The drill restores into a separate disposable schema on the existing database, with an independent artifact directory. This exercises logical restore and application restart on the native service. The separate-database restore in the shared recovery contract remains pending.
+Read-only PostgreSQL catalog checks confirmed that both configured logins lack `CREATEDB` and cannot connect to a dedicated restore database. The default drill restores a disposable schema on the existing database with an independent artifact directory. The separate-database mode uses the same service and already configured roles. It checks PostgreSQL 17, the named empty target, and migration-role schema creation access before creating its source fixture.
 
 ## Validated cycle reads
 
@@ -29,13 +31,24 @@ Native timestamps come from sample index divided by the declared rate. The displ
 | Boundary | Evidence |
 | --- | --- |
 | Roles, tenant access and replay | The database check uses ordinary application credentials and two disposable tenants. The HTTP suites exercise cross-tenant resource IDs, CSRF, viewer submissions, editor promotion and authorization before replay. The upload check sends a non-multipart body with missing or invalid CSRF or a missing idempotency key to verify rejection before multipart parsing. |
-| Files and input plausibility | The upload suite rejects unsupported declarations and archive paths or expansion beyond the limit. Cycle reads require a validated catalog entry and matching file hash. Backup includes only file keys derived from stored IDs with matching hashes. |
+| Files, exports and input plausibility | The upload suite rejects unsupported declarations and archive paths or expansion beyond the limit. Cycle reads require a validated catalog entry and matching file hash. Raw download requires a validated unlabeled exchange archive. The prediction CSV uses tenant authorization and escapes spreadsheet-formula text. Backup includes only file keys derived from stored IDs with matching hashes. |
 | Concurrent and interrupted work | The registry tests race promotions and final reservations. The worker drill kills the original process and waits for PostgreSQL lease expiry before checking a complete, nonduplicated batch and a rejected stale completion. |
 | Physical and review scope | Synthetic data uses exploratory evaluation. Only a separate review decision creates an accepted operational label. The run's browser actions exercise that decision with generated evidence. Independent review and fresh official-data evaluation remain release gates. |
 
 ## MVP verification limits
 
-The walkthrough uses generated hydraulic cycles and explicit exploratory evaluation. The registry suite exercises one-time holdout reservations with seeded trusted-provenance fixture metadata. The product still needs a trusted reference importer with source and member hash verification, and tenant artifact downloads and exports. The native drill needs a provisioned test database before it can verify the separate-database restore required by the shared recovery contract. The [fixture dataset and model cards](development-experiments.md#model-and-dataset-cards) describe the generated inputs, measured results and physical limits. See [ACCEPTANCE.md](../ACCEPTANCE.md) for the full product gate.
+The walkthrough uses generated hydraulic cycles and explicit exploratory evaluation. The registry suite exercises one-time holdout reservations with seeded trusted-provenance fixture metadata. The product still needs a trusted reference importer with source and member hash verification. The configured native service needs a provisioned test database to repeat the separate-database drill there. The [fixture dataset and model cards](development-experiments.md#model-and-dataset-cards) describe the generated inputs, measured results and physical limits. See [ACCEPTANCE.md](../ACCEPTANCE.md) for the full product gate.
+
+| MVP criteria | Native verification |
+| --- | --- |
+| 1, 3–4 | `doctor`, `smoke`, `db-test`, `validation-test` and `recovery-test` exercise the installed PostgreSQL service, a clean migration, upload findings, persisted progress, reconnect, lease recovery and cancellation. |
+| 2 | Ordinary-role checks cover tenant routes and RLS. The drill checks the attachment and prediction export with a viewer, an anonymous client and an account in the other workspace. |
+| 5–10 | Feature and split regressions and the experiment, registry, inference, review, monitoring and recovery suites cover the synthetic end-to-end path. The release result remains exploratory. |
+| 11 | `registry-test` checks durable exposure across repacking and reseeding, concurrent reservations and a technical retry of the same bundle. Its trusted-provenance rows are generated fixtures. |
+| 12 | Upload validation rejects spoofed reference provenance and the recovery drill verifies orphan exclusion. Trusted acquisition and source/member hash verification still need evidence. |
+| Shared recovery contract | The dump, restoration and scoring drill runs in an isolated schema with a separate artifact root. Both configured roles lack `CREATEDB` and neither can connect to a second Sentinel database on the installed service. |
+
+The development experiment accepts a single validated training dataset. Mixed-source training has no exercised product path. The OpenAPI contract also describes asset updates, dataset deletion and revalidation, and settings routes that are outside the implemented walkthrough.
 
 ## Verification history
 
@@ -52,3 +65,38 @@ The final rerun on 12 December 2026 passed all 12 steps in `logs/verify-20261212
 On 15 December 2026, `python -m scripts.project verify` exited 0 with all 12 steps passing, including 39 backend unit tests and 15 frontend tests. The run used Windows, PostgreSQL 17.12 and Chromium 158.0.8127.108. The browser exercised the generated workflow from upload through rollback and reopened the restored monitoring report as a viewer. The recovery drill retained 12 screenshots and recovered four unique replay predictions in 54.34 seconds after the worker was terminated. It rejected stale completion during the replacement lease and preserved the one committed prediction after a separate cancellation.
 
 The restore matched 12 saved API responses, verified seven artifact hashes and 25 forced-RLS tables, and reproduced all four predictions with their model probabilities and explanations. A saved SSE cursor resumed and delivered the next job event after restore. The original idempotency key returned its saved receipt for the authorized request, denied a viewer and an editor without CSRF, and rejected a changed request. The new batch used the rollback activation. The source archive integrity check and orphan exclusion also passed. The private receipts are `logs/verify-20261215T075133.380381Z.json` and `logs/s11-recovery-20261215T074902.725357Z.json`.
+
+The 15 December rerun finished with all 12 verification steps passing. The worker recovered four unique predictions after a real termination in 49.22 seconds, rejected stale completion and retained one prediction after replay cancellation. The drill observed a completed fit step, cancelled the development experiment in 6.80 seconds from worker start, retained exposure for 15 development groups and verified that no candidates or scratch files remained. The restored run matched 14 API responses, including the cancelled fit and its job status. It verified eight artifact hashes and 25 forced-RLS tables, reopened the monitoring report in Chromium and reproduced all four predictions, probabilities and explanations. The private receipts are `logs/verify-20261215T090039.591589Z.json` and `logs/s11-recovery-20261215T085744.369343Z.json`. The recovery receipt links 12 local screenshots.
+
+A later standalone recovery run on 15 December passed in Chromium 158.0.8127.108. It took 96.72 seconds from replay submission through recovery of four unique predictions and rejected a stale completion while the replacement owned the lease. Replay cancellation retained one prediction. Fitting cancellation took 8.20 seconds from worker start and retained exposure for 15 development groups with zero published candidates. The restore matched 14 API responses and all four predictions, verified eight artifact hashes and 25 forced-RLS tables, and retained 12 screenshots. The private receipt is `logs/s11-recovery-20261215T113120.691081Z.json`.
+
+## December 21 private artifact download
+
+The native recovery drill passed with the new tenant-scoped download endpoint. The viewer received a byte-identical archive as a no-store attachment. The drill denied anonymous and cross-workspace reads, rejected missing files and failed closed when the archive bytes changed. The restored viewer downloaded the original bytes. The local receipt is logs/s11-recovery-20261221T071953.202965Z.json. The test restored into a disposable schema and a separate artifact directory. A second database is still required for that release gate.
+
+## Dataset workbench attachment
+
+The authenticated dataset page links to the original ZIP only after validation and while its stored file is available. Desktop Chromium downloaded and matched the generated source bytes before backup. At 390 px, the viewer reopened the restored dataset, used the same workbench action and received identical bytes. The recovery receipt is logs/s11-recovery-20261221T072815.976822Z.json. It also records the separate API authorization and integrity checks.
+
+## Separate-database recovery on the native service
+
+Run the existing frontend build and the following check from the repository root when `sentinel_s11_restore` has been provisioned on `127.0.0.1:5433`. Both existing logins need `CONNECT`, and the migration role needs to create a schema in the empty target. The command uses disposable schemas and removes those schemas after the drill.
+
+~~~powershell
+npm.cmd run build
+python -B -m scripts.project recovery-test --separate-database
+~~~
+
+An earlier December 25 run used a separate disposable PostgreSQL 17 instance. It restored from `sentinel_s11_source` to `sentinel_s11_restore`, verified eight artifacts and all 25 forced-RLS tables, reproduced four predictions, and verified a byte-identical download after restore. A deliberately invalid policy restore rolled back before the valid retry. The historical private receipt is `logs/s11-recovery-20261225T164632.619053Z.json`. On the configured native service, the separate-database command currently stops at the read-only connection check because the recovery database is unavailable.
+
+## December 25 native acceptance
+
+`python -m scripts.project verify` exited 0 across all 12 stages, including 39 backend tests and 15 frontend tests. The native run used Windows AMD64, eight logical CPUs, Python 3.12.10, Node.js 24.18.0, PostgreSQL 17.12 and Chromium 159.0.8154.113. A separate startup check rendered the Vite sign-in screen on port 5103 and received HTTP 200 from the readiness proxy to the API on port 8103.
+
+Chromium retained 13 screenshots from the running workbench, including monitoring at 390, 768, 1440 and 1920 px. The drill downloaded a four-row prediction CSV in the workbench before restart and again as a viewer after restore. HTTP checks compared the export bytes, lineage, probabilities and separately accepted label. Anonymous and cross-tenant requests were denied. The eligible original archive matched its stored digest, while direct access to the labeled training archive returned 404.
+
+The replacement worker recovered four unique replay predictions in 48.88 seconds from submission and rejected stale completion during the replacement lease. Cooperative replay cancellation retained one committed prediction. The supervised fit cancellation took 7.16 seconds from worker start after observing a real fit step. It retained 15 development exposures and published zero candidates. The failed policy restore rolled back. The successful restore matched 14 API responses, eight artifact hashes and all 25 forced-RLS tables, continued the saved SSE cursor and reproduced all four predictions with their saved model probabilities and explanations.
+
+The first run caught a regression in `DatabaseLogin`'s redacted representation when connection target fields were added. Those fields now use the same redaction as the login fields, and the unit and native suites passed on rerun. Code review also found that an authorized workspace member could download a labeled archive outside the holdout inspection path. The final drill verified the restriction against the actual raw-file route.
+
+The check records are `logs/verify-20261225T171339.354481Z.json` and `logs/s11-recovery-20261225T171048.425283Z.json`. The private recovery receipt contains the capture paths, source, split, artifact and dump hashes, and measurements. Owner visual review, trusted reference acquisition and a second database on the native service remain open.

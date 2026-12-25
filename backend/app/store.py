@@ -10,7 +10,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from backend.app.migrate import schema_path
-from scripts.runtime import DATABASE, DATABASE_PORT, LOOPBACK, ROOT, DatabaseLogin, database_login, read_local_config
+from scripts.runtime import LOOPBACK, ROOT, DatabaseLogin, database_login, read_local_config
 
 API_ORIGIN = "http://127.0.0.1:8103"
 WEB_ORIGIN = "http://127.0.0.1:5103"
@@ -29,7 +29,7 @@ class Store:
     @contextmanager
     def transaction(self):
         with psycopg.connect(
-            host=LOOPBACK, hostaddr=LOOPBACK, port=DATABASE_PORT, dbname=DATABASE,
+            host=LOOPBACK, hostaddr=LOOPBACK, port=self.login.port, dbname=self.login.database,
             user=self.login.username, password=self.login.password, connect_timeout=5,
             sslmode="disable", row_factory=dict_row,
             options="-c statement_timeout=10000 -c lock_timeout=5000 -c client_encoding=UTF8",

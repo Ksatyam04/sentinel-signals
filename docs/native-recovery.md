@@ -8,6 +8,8 @@ The worker process is terminated after the first replay prediction commits. A re
 
 The drill also cancels a development experiment after the supervised subprocess completes a real fit step. It checks for a terminal cancellation, an empty model result, scratch cleanup and retained development exposure. The worker checks for cancellation and renews its lease after the child exits and before finalizing any files. The database transaction still fences publication against cancellation or lease loss during finalization.
 
+On Windows, the archive parser and model-processing interpreter join a Job Object before doing work. The supervisor holds the owning handle, so the operating system ends the subprocess when the worker dies. On other platforms, a private pipe signals worker exit. Normal cancellation and deadlines still reap the subprocess before publication or retry. A process regression kills the supervisor and checks that the child releases its inherited output pipe within five seconds. A second check imports the native model dependencies under supervision and observes a normal exit.
+
 ## Backup and restore procedure exercised by the drill
 
 1. Stop the test API and worker so the database rows and artifact set are quiescent.
@@ -17,7 +19,8 @@ The drill also cancels a development experiment after the supervised subprocess 
 5. Reopen the API and built frontend on the allowed 5103 loopback origin to avoid Windows socket reuse delays on 8103. Check that copied sessions are denied by the identity, SSE and holdout inspection routes and that a pending sign-in challenge is rejected. Sign in again and compare the saved API responses. Resume the SSE stream from the saved cursor and compare the next event with the original. Check that another tenant cannot subscribe to the restored stream and that using the cursor in its own stream returns a resynchronization notice. Replay an inference submission to retrieve its saved receipt. Verify that a viewer or an editor missing CSRF receives a denial and that a changed payload under the original key returns a conflict.
 6. Open the restored report in Chromium and score a new batch from the restored archive and fitted bundle. Verify that the submission pins the rollback activation, that the restored event sequence advances when the job is queued, and that the new predictions match the prior run for the same cycles, including probabilities and explanations.
 7. Recheck the consumed split and confirm that the labeled training archive still lacks a download link and returns 404 on a direct read. Replay the owner's audited holdout inspection with the original key and verify that viewer, editor and missing-CSRF requests are denied. Create a new split with a different seed. Its confirmatory request must receive `HOLDOUT_ALREADY_EXPOSED` even though the new split record is sealed. The receipt keeps the new assignment digest and rejection code. It omits the inspection labels.
-8. Remove only the schemas and working files created for the drill. The synthetic screenshots and sanitized receipt stay in ignored `logs/`.
+8. Append generated events to the restored tenant to exercise the replay window boundary. The oldest in-window cursor still delivers its successor. One more event moves that cursor outside the latest 1,000 events. Its PostgreSQL row still exists, and the stream instead returns `resync_required` with the latest cursor.
+9. Remove only the schemas and working files created for the drill. The synthetic screenshots and sanitized receipt stay in ignored `logs/`.
 
 Read-only PostgreSQL catalog checks confirmed that both configured logins lack `CREATEDB` and cannot connect to a dedicated restore database. The default drill restores a disposable schema on the existing database with an independent artifact directory. The separate-database mode uses the same service and already configured roles. It checks PostgreSQL 17, the named empty target, and migration-role schema creation access before creating its source fixture.
 
@@ -50,6 +53,10 @@ The walkthrough uses generated hydraulic cycles and explicit exploratory evaluat
 | Shared recovery contract | The dump, restoration and scoring drill runs in an isolated schema with a separate artifact root. Both configured roles lack `CREATEDB` and neither can connect to a second Sentinel database on the installed service. |
 
 The development experiment accepts a single validated training dataset. Mixed-source training has no exercised product path. The OpenAPI contract also describes asset updates, dataset deletion and revalidation, and settings routes that are outside the implemented walkthrough.
+
+The drill restores a quiescent snapshot, including its exposure ledger. An older snapshot can omit later development, inspection or final-evaluation exposure. Confirmatory evaluation after a disaster therefore requires reconciling exposures since that snapshot or using genuinely fresh data.
+
+The worker-supervision investigation first used a pipe reader on Windows. It passed the process-exit probe but stalled feature extraction while native NumPy dependencies were loading. That verification attempt recorded the failed inference stage in `logs/verify-20261225T182625.377136Z.json`. The Windows Job Object implementation passed the native dependency import, kernel termination and standalone Parquet extraction checks.
 
 ## Verification history
 
@@ -119,3 +126,13 @@ After actual worker termination, the replacement recovered four unique replay pr
 The drill rolled back the injected policy failure and then restored all 25 forced-RLS tables and eight verified files. The restored API denied the copied sessions and pending sign-in challenge. After fresh sign-in it matched 15 saved responses, resumed the saved SSE cursor, replayed the authorized inspection receipt and rejected confirmatory evaluation of a reseeded holdout. The restored rollback activation reproduced all four prediction classes, probabilities and explanations.
 
 The separate-database command exited 1 before fixture setup. Read-only probes confirmed that `sentinel_s11_restore` is absent on the configured service and that both existing roles lack `CREATEDB`.
+
+## December 26 native verification
+
+All 12 `verify` stages exited 0, including 41 backend tests, 15 frontend tests, the ordinary-role database authorization suite and the live Chromium workflows. The run used Windows AMD64 with eight logical CPUs, Python 3.12.10, Node.js 24.18.0, PostgreSQL 17.12 and Chromium 159.0.8154.113. A separate startup probe received HTTP 200 from the API on 8103 and from the readiness route through the Vite proxy on 5103. Chromium rendered the sign-in screen through Vite.
+
+The recovery drill retained 13 synthetic screenshots. The replacement worker recovered four unique replay predictions in 47.67 seconds from submission and rejected stale completion. Replay cancellation preserved one committed prediction. Fit cancellation took 6.28 seconds from worker start after a real fit step, kept 15 development-group exposures and published zero candidates.
+
+The schema restore rolled back the injected policy failure, then restored eight hash-verified artifacts and all 25 forced-RLS tables. After fresh sign-in, it matched 15 API responses and reproduced all four predicted classes, probabilities and explanations with the rollback activation. The earlier unavailable-cursor check used an ID that had never existed. This run also resumed the oldest in-window persisted cursor, then verified `resync_required` after one more event moved it outside the replay window. The restored holdout remained consumed and rejected confirmatory evaluation after reseeding.
+
+The private receipts are `logs/verify-20261225T184105.227610Z.json`, `logs/s11-recovery-20261225T183809.289381Z.json` and `logs/s11-startup-20261225T184143.531227Z.json`. Receipt filenames use UTC. The dedicated restore target is still absent on `127.0.0.1:5433`, and both configured roles lack `CREATEDB`. The dedicated-database command again exited 1 at its read-only connection check. Full MVP acceptance still needs trusted reference acquisition and verification, mixed-source training evidence and owner visual review.

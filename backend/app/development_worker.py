@@ -20,6 +20,7 @@ from backend.app.experiment_store import (
 from backend.app.features import FEATURE_PROFILES
 from backend.app.registry_store import SOURCE_FAMILY, lock_exposure_groups
 from backend.app.store import job_event, tenant_lock
+from backend.app.supervisor import start_job
 from backend.app.validation_store import MIB, Problem
 from backend.app.worker import HEARTBEAT_SECONDS, LEASE_SECONDS, finish_attempt, scope
 from scripts.runtime import ROOT
@@ -237,36 +238,32 @@ def supervise(store, lease, workspace, deadline, total, threads, *, completed=0)
         return timeout
     if not heartbeat(store, lease, completed, total):
         return "LEASE_INTERRUPTED"
-    process = subprocess.Popen(
-        [sys.executable, "-m", "backend.app.development_job", lease.kind, str(workspace)],
-        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    process = None
     try:
-        while True:
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                return timeout
-            try:
-                code = process.wait(timeout=min(remaining, HEARTBEAT_SECONDS))
-            except subprocess.TimeoutExpired:
-                if monotonic() >= deadline:
+        command = [sys.executable, "-m", "backend.app.development_job", lease.kind, str(workspace)]
+        with start_job(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+            while True:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
                     return timeout
-                if lease.kind != INFERENCE_KIND:
-                    completed = min(total, sum(1 for _ in workspace.glob("step-*")))
-                if not heartbeat(store, lease, completed, total):
-                    return "LEASE_INTERRUPTED"
-            else:
-                if monotonic() > deadline:
-                    return timeout
-                return {0: None, 2: "SOURCE_HASH_MISMATCH", 3: f"{prefix}_INPUT_INVALID"}.get(
-                    code, f"{prefix}_PROCESS_FAILED")
-    finally:
-        if process.poll() is None:
-            try:
-                process.kill()
-                process.wait(timeout=5)
-            except (OSError, subprocess.SubprocessError) as error:
-                raise ChildNotReaped from error
+                try:
+                    code = process.wait(timeout=min(remaining, HEARTBEAT_SECONDS))
+                except subprocess.TimeoutExpired:
+                    if monotonic() >= deadline:
+                        return timeout
+                    if lease.kind != INFERENCE_KIND:
+                        completed = min(total, sum(1 for _ in workspace.glob("step-*")))
+                    if not heartbeat(store, lease, completed, total):
+                        return "LEASE_INTERRUPTED"
+                else:
+                    if monotonic() > deadline:
+                        return timeout
+                    return {0: None, 2: "SOURCE_HASH_MISMATCH", 3: f"{prefix}_INPUT_INVALID"}.get(
+                        code, f"{prefix}_PROCESS_FAILED")
+    except (OSError, subprocess.SubprocessError) as error:
+        if process is not None and process.poll() is None:
+            raise ChildNotReaped from error
+        raise
 
 
 def lease_current(conn, row):

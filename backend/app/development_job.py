@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 
 from backend.app.experiment_artifacts import digest_file, read_json
+from backend.app.supervisor import watch_worker
 
 
 def extract(plan, workspace):
@@ -54,4 +55,5 @@ def main():
 
 
 if __name__ == "__main__":
+    watch_worker()
     sys.exit(main())

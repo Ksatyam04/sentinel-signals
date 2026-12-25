@@ -128,7 +128,8 @@ def verify() -> int:
         "contract_sha256": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in CONTRACTS},
         "validation_source_sha256": {
             name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
-            for name in ("backend/app/api.py", "backend/app/worker.py", "frontend/src/live-workbench.tsx",
+            for name in ("backend/app/api.py", "backend/app/worker.py", "backend/app/parse_job.py",
+                         "frontend/src/live-workbench.tsx",
                          "backend/tests/validation_integration.py", "frontend/tests/validation.integration.mjs")
         },
         "development_source_sha256": {
@@ -166,7 +167,8 @@ def verify() -> int:
             name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
             for name in ("backend/app/api.py", "backend/app/archives.py", "backend/app/development_worker.py",
                          "backend/app/inference_store.py", "backend/app/migrate.py", "backend/app/signals.py",
-                         "backend/app/store.py", "backend/app/validation_store.py", "backend/tests/recovery_integration.py",
+                         "backend/app/store.py", "backend/app/supervisor.py", "backend/app/validation_store.py",
+                         "backend/tests/recovery_integration.py", "backend/tests/test_supervisor.py",
                          "frontend/src/development-experiments.tsx", "frontend/src/inference.tsx", "frontend/src/live-workbench.tsx",
                          "frontend/src/workbench.tsx", "frontend/src/workbench.css",
                          "frontend/tests/recovery.integration.mjs", "scripts/project.py", "scripts/runtime.py")

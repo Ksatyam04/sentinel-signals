@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from backend.app.archives import ArchiveLimits, ArchiveRejected, parse_archive
+from backend.app.supervisor import watch_worker
 
 
 def main() -> int:
@@ -29,4 +30,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    watch_worker()
     sys.exit(main())

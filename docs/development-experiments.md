@@ -60,6 +60,8 @@ The holdout recovery rerun reproduced those scores on the same generated workloa
 
 The session-invalidation rerun reproduced the three out-of-fold scores with five development cycles per class. Its two-thread job completed 12 fits in 11.78 seconds of supervised wall time and peaked at 131.07 MiB. After fresh sign-in, the restored rollback activation reproduced all four predictions and explanations, and the reseeded split remained ineligible for confirmatory scoring. [Native restore evidence](native-recovery.md#session-invalidation-on-restore)
 
+The December 26 native run used the same generated dataset design with five development cycles per class and three held-out cycles. Observed macro F1 was 0.167, 0.330 and 0.389 for the dummy, logistic regression and random forest respectively. Balanced accuracy was 0.333, 0.333 and 0.467. The two-thread job completed 12 fits in 11.63 seconds of supervised wall time and reached 125.25 MiB peak fitting-process working set. Both frozen evaluations were exploratory. Restored serving reproduced four predictions with their probabilities and explanations. [Native receipts and runtime](native-recovery.md#december-26-native-verification)
+
 ## Native verification
 
 On Windows with Python 3.12.10, scikit-learn 1.8.0 and PostgreSQL 17.12, a 90-second, two-thread run completed 12 fits. The supervised stage took 5.33 seconds and the fitting process peaked at 131.58 MiB. The earlier 30-second trial reached the enforced deadline on this host.

@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 
 from backend.app.compatibility import Channel, SensorSchema, hydraulic_findings
 from backend.app.store import Store, VALIDATION_KIND, development_store, job_event, tenant_lock
+from backend.app.supervisor import start_job
 from backend.app.validation_store import MIB
 from scripts.runtime import ROOT
 
@@ -248,12 +249,9 @@ def run_job(store, lease):
     try:
         (ROOT / ".cache").mkdir(exist_ok=True)
         with TemporaryFile(dir=ROOT / ".cache") as output:
-            process = subprocess.Popen(
-                [sys.executable, "-m", "backend.app.parse_job", str(path), lease.archive_format,
-                 lease.digest, str(lease.max_archive), str(lease.max_expanded)],
-                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
-            )
-            try:
+            command = [sys.executable, "-m", "backend.app.parse_job", str(path), lease.archive_format,
+                       lease.digest, str(lease.max_archive), str(lease.max_expanded)]
+            with start_job(command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.DEVNULL) as process:
                 while True:
                     remaining = deadline - monotonic()
                     if remaining <= 0:
@@ -274,10 +272,6 @@ def run_job(store, lease):
                         output.seek(0)
                         result = check_profile(json.load(output), lease.profile)
                     break
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait(timeout=5)
     except (OSError, ValueError, subprocess.SubprocessError):
         if process is not None and process.poll() is None:
             # Leave recovery to lease expiry if the operating system could not reap the child.

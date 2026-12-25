@@ -24,11 +24,12 @@ from uuid import UUID, uuid4
 from backend.app.api import build_app, ready
 from backend.app.database import configured_logins, literal, sql
 from backend.app.development_worker import DevelopmentLease, publish
+from backend.app.events import EVENT_WINDOW
 from backend.app.inference_store import spreadsheet_cell
 from backend.app.migrate import migrate, schema_path
 from backend.app.seed import seed_workspace
 from backend.app.serve import local_server
-from backend.app.store import API_ORIGIN, Store
+from backend.app.store import API_ORIGIN, Store, tenant_lock
 from backend.app.validation_store import MIB, stage_archive, submit_archive
 from backend.app.worker import LEASE_SECONDS, scope, work
 from backend.tests.database_integration import verify_catalog
@@ -230,6 +231,33 @@ def next_event(client, base, cursor):
                 require(fields.keys() == {"id", "event", "data"}, "The resumed event is missing fields.")
                 return int(fields["id"]), fields["event"], json.loads(fields["data"])
     raise PrerequisiteError("The resumed tenant event stream did not return an event within 10 seconds.")
+
+
+def verify_expired_cursor(store, editor, base, tenant):
+    with store.transaction() as conn:
+        scope(conn, tenant)
+        tenant_lock(conn, tenant)
+        cursor = conn.execute("SELECT max(id) AS id FROM tenant_events WHERE tenant_id = %s",
+                              (tenant,)).fetchone()["id"]
+        require(cursor is not None, "The restore needs a persisted cursor to test expiration.")
+        conn.execute("""
+            INSERT INTO tenant_events(tenant_id, topic, payload)
+            SELECT %s, 'fixture.cursor', '{}'::jsonb FROM generate_series(1, %s)
+        """, (tenant, EVENT_WINDOW - 1))
+    first, topic, _ = next_event(editor, base, cursor)
+    require(first > cursor and topic == "fixture.cursor", "The oldest retained cursor could not resume.")
+
+    with store.transaction() as conn:
+        scope(conn, tenant)
+        tenant_lock(conn, tenant)
+        latest = conn.execute("""
+            INSERT INTO tenant_events(tenant_id, topic, payload)
+            VALUES (%s, 'fixture.cursor', '{}'::jsonb) RETURNING id
+        """, (tenant,)).fetchone()["id"]
+        require(conn.execute("SELECT 1 FROM tenant_events WHERE tenant_id = %s AND id = %s",
+                             (tenant, cursor)).fetchone(), "The expired cursor was no longer persisted.")
+    require(next_event(editor, base, cursor) == (latest, "resync_required", {"reason": "cursor_unavailable"}),
+            "A persisted cursor outside the replay window did not resynchronize at the current head.")
 
 
 def run_replay_failure(store, editor, base, body, cancel):
@@ -686,6 +714,7 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                         "Restore changed the saved owner inspection receipt.")
                 holdout = verify_restored_holdout(owner, editor, base, saved)
                 holdout["inspection_replay_verified"] = True
+                verify_expired_cursor(restored, editor, base, tenant)
             report = {"recorded_at": stamp.isoformat(),
                       "runtime": {"os": platform.system(), "machine": platform.machine(), "logical_cpus": os.cpu_count(),
                                   "python": platform.python_version(), "scikit_learn": version("scikit-learn")},
@@ -700,6 +729,8 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                       "authorized_prediction_csv_verified_before_and_after_restore": True,
                       "sealed_training_archive_download_denied": True,
                       "restored_event_cursor_continued": True,
+                      "restored_event_cursor_expired_at_window": EVENT_WINDOW,
+                      "event_protocol_source_sha256": digest(ROOT / "backend/app/events.py"),
                       "restored_sessions_required_fresh_sign_in": True,
                       "restored_pending_sign_in_challenge_denied": True,
                       "restored_event_tenant_scope_verified": True,

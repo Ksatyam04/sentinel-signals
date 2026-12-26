@@ -1212,8 +1212,8 @@ paths:
   /api/v1/tenants/{tenant_id}/files/{file_id}:
     get:
       operationId: getArtifact
-      summary: Download an authorized available artifact
-      description: ZIP downloads require a validated, unlabeled exchange archive. Holdout inspection uses the owner-only audited operation.
+      summary: Download an authorized validated exchange archive
+      description: This route serves available originals for validated, unlabeled exchange datasets. Feature files, fitted model bundles and split manifests are private to local processing. Holdout inspection uses the owner-only audited operation.
       parameters:
       - $ref: '#/components/parameters/TenantId'
       - name: file_id

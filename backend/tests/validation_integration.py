@@ -26,6 +26,9 @@ from data.fixtures.synthetic_archives import exchange_members, write_synthetic_z
 from scripts.runtime import ROOT, PrerequisiteError, executable
 
 
+ARCHIVE_CASES = ("valid", "sample", "unit", "rate", "channel", "traversal", "expanded", "provenance")
+
+
 def require(condition, message):
     if not condition:
         raise PrerequisiteError(message)
@@ -57,18 +60,20 @@ def seed(store):
 
 
 def fixtures(folder):
-    for label in ("valid", "sample", "unit", "rate", "channel", "traversal", "expanded"):
+    for label in ARCHIVE_CASES:
         members = exchange_members()
         if label == "sample":
             members["samples.csv"] = members["samples.csv"].replace("PS1,0,1.00", "PS1,0,NaN", 1)
-        elif label in ("unit", "rate", "channel"):
+        elif label in ("unit", "rate", "channel", "provenance"):
             manifest = json.loads(members["manifest.json"])
             if label == "unit":
                 manifest["channels"][0]["unit"] = "psi"
             elif label == "rate":
                 manifest["channels"][0]["sample_rate_hz"] = 50
-            else:
+            elif label == "channel":
                 manifest["channels"].pop()
+            else:
+                manifest["provenance"] = "reference_uci447"
             members["manifest.json"] = json.dumps(manifest)
         elif label == "traversal":
             members["../outside.csv"] = "synthetic"
@@ -93,7 +98,7 @@ def run_worker(store, tenant, folder, browser):
         """, (tenant, stale.job))
     require(not publish(store, stale, technical_error="TEST_EXPIRED_LEASE"),
             "An expired worker could publish a result.")
-    for _ in range(8):
+    for _ in range(len(ARCHIVE_CASES) + 1):  # One additional submission is cancelled before processing.
         work(store, once=True)
     (folder / "worker-done").touch()
     return stale
@@ -109,13 +114,14 @@ def verify_rows(store, tenant, folder, stale):
         "channel": ("quarantined", "quarantined", "failed", "MISSING_CHANNEL"),
         "traversal": ("quarantined", "quarantined", "failed", "UNSAFE_MEMBER_PATH"),
         "expanded": ("quarantined", "quarantined", "failed", "EXPANDED_SIZE_LIMIT"),
+        "provenance": ("quarantined", "quarantined", "failed", "INVALID_PROVENANCE"),
         "cancel": ("invalid", "quarantined", "cancelled", None),
     }
     with store.transaction() as conn:
         scope(conn, tenant)
         rows = conn.execute("""
             SELECT d.id, d.name, d.status AS dataset_status, f.id AS file_id, f.status AS file_status,
-                   d.source_sha256, f.sha256, f.size_bytes, j.status AS job_status, j.id AS job_id,
+                   d.provenance, d.source_sha256, f.sha256, f.size_bytes, j.status AS job_status, j.id AS job_id,
                    d.validation_report, j.attempt_count, j.lease_token
             FROM sentinel_datasets d
             JOIN stored_files f ON (f.tenant_id, f.id) = (d.tenant_id, d.file_id)
@@ -142,6 +148,8 @@ def verify_rows(store, tenant, folder, stale):
             if finding:
                 require(finding in {item["code"] for item in report["findings"]},
                         f"The expected parser finding was missing for {name}.")
+        require(all(row["provenance"] == "synthetic_demo" for row in rows),
+                "A client upload changed the registered fixture provenance.")
         cycles = conn.execute("""
             SELECT d.name, c.source_cycle_key, c.validation_status, c.reference_target, c.findings
             FROM sentinel_cycles c JOIN sentinel_datasets d ON (d.tenant_id, d.id) = (c.tenant_id, c.dataset_id)
@@ -232,7 +240,8 @@ def main():
             folder = Path(temporary)
             fixtures(folder)
             browser_and_worker(Store(runtime, schema, folder / "uploads"), seed(Store(migration, schema)), folder)
-        print("S04 verified persisted SHA-256, seven worker reports, cancellation, stale lease fencing and tenant scope.")
+        print(f"S04 verified SHA-256 and {len(ARCHIVE_CASES)} validation reports, including rejected reference "
+              "provenance, plus cancellation, stale lease fencing and tenant scope.")
     finally:
         sql(migration, f'DROP SCHEMA "{schema}" CASCADE;', "disposable S04 schema cleanup")
 

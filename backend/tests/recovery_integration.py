@@ -542,7 +542,41 @@ def verify_labeled_archive_hidden(viewer, base, dataset_id, file_id):
     viewer.call(f"{base}/files/{file_id}", 404)
 
 
-def verify_restored_holdout(owner, editor, base, saved):
+def verify_private_split_manifest(store, tenant, base, split_id, clients):
+    with store.transaction() as conn:
+        scope(conn, tenant)
+        record = conn.execute("""
+            SELECT assignments_file_id, assignment_sha256
+            FROM sentinel_split_protocols WHERE tenant_id = %s AND id = %s
+        """, (tenant, UUID(split_id))).fetchone()
+    require(digest(store.artifacts / str(tenant) / f"{record['assignments_file_id']}.json")
+            == record["assignment_sha256"], "The private assignment fixture is missing or incorrect.")
+    for client in clients:
+        denied = client.call(f"{base}/files/{record['assignments_file_id']}", 404)
+        require(denied["code"] == "RESOURCE_NOT_FOUND", "Private manifests must use the opaque file denial.")
+
+
+def verify_private_model_inputs(store, tenant, base, experiment_id, clients):
+    with store.transaction() as conn:
+        scope(conn, tenant)
+        experiment = UUID(experiment_id)
+        models = conn.execute("""
+            SELECT artifact_file_id FROM sentinel_models WHERE tenant_id = %s AND experiment_id = %s
+        """, (tenant, experiment)).fetchall()
+        features = conn.execute("""
+            SELECT f.artifact_file_id FROM sentinel_experiments e
+            JOIN sentinel_feature_sets f ON (f.tenant_id, f.id) = (e.tenant_id, e.feature_set_id)
+            WHERE e.tenant_id = %s AND e.id = %s
+        """, (tenant, experiment)).fetchone()
+    require(len(models) == 3 and features and features["artifact_file_id"],
+            "Expected the trained candidate bundles and feature file from the browser experiment.")
+    for artifact in [*models, features]:
+        for client in clients:
+            denied = client.call(f"{base}/files/{artifact['artifact_file_id']}", 404)
+            require(denied["code"] == "RESOURCE_NOT_FOUND", "Private model inputs and outputs must use the opaque file denial.")
+
+
+def verify_restored_holdout(store, tenant, owner, editor, viewer, base, saved):
     # A fresh split record is sealed, but its underlying cycles still carry exposure.
     resealed = editor.call(f"{base}/split-protocols", 201, key="s11-restored-new-split", payload={
         "dataset_id": saved["training"], "method": "cycle_stratified", "seed": 62011,
@@ -551,6 +585,7 @@ def verify_restored_holdout(owner, editor, base, saved):
     require(resealed["holdout_state"] == "sealed"
             and resealed["assignment_sha256"] != saved["evidence"]["split_sha256"],
             "Expected a new split with a different assignment digest.")
+    verify_private_split_manifest(store, tenant, base, resealed["id"], (owner, editor, viewer))
     rejection = owner.call(f"{base}/models/{saved['model']}/evaluations", 409,
                            key="s11-restored-confirmatory", payload={
         "split_protocol_id": resealed["id"], "scope": "confirmatory", "limitations": "",
@@ -662,6 +697,8 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 require(any(split["id"] == split_id and split["holdout_state"] == "consumed"
                             for split in before["splits"]["items"]),
                         "The exploratory evaluation did not consume its holdout.")
+                verify_private_split_manifest(store, tenant, base, split_id, (owner, editor, viewer))
+                verify_private_model_inputs(store, tenant, base, saved["experiment"], (owner, editor, viewer))
                 inspection_route = f"{base}/split-protocols/{split_id}/holdout/inspect"
                 inspection_args = {"key": "s11-inspection", "payload": {"reason": "Verify generated holdout audit."}}
                 inspection = owner.call(inspection_route, 200, **inspection_args)
@@ -783,8 +820,11 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                 owner.call(inspection_route, 403, csrf=False, **inspection_args)
                 require(owner.call(inspection_route, 200, **inspection_args) == inspection,
                         "Restore changed the saved owner inspection receipt.")
-                holdout = verify_restored_holdout(owner, editor, base, saved)
+                verify_private_split_manifest(restored, tenant, base, split_id, (owner, editor, viewer))
+                verify_private_model_inputs(restored, tenant, base, saved["experiment"], (owner, editor, viewer))
+                holdout = verify_restored_holdout(restored, tenant, owner, editor, viewer, base, saved)
                 holdout["inspection_replay_verified"] = True
+                holdout["assignment_download_denied_for_all_roles"] = ["consumed", "restored_consumed", "restored_sealed"]
                 verify_expired_cursor(restored, editor, base, tenant)
             report = {"recorded_at": stamp.isoformat(),
                       "runtime": {"os": platform.system(), "machine": platform.machine(), "logical_cpus": os.cpu_count(),
@@ -801,6 +841,7 @@ def run_drill(migration, runtime, target_migration, target_runtime):
                       "authorized_private_archive_download_verified": True,
                       "authorized_prediction_csv_verified_before_and_after_restore": True,
                       "sealed_training_archive_download_denied": True,
+                      "model_bundles_and_feature_downloads_denied_for_all_roles": ["source", "restored"],
                       "restored_event_cursor_continued": True,
                       "restored_event_cursor_expired_at_window": EVENT_WINDOW,
                       "event_protocol_source_sha256": digest(ROOT / "backend/app/events.py"),

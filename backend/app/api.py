@@ -20,7 +20,7 @@ from starlette.datastructures import UploadFile
 from backend.app.archives import EXCHANGE_FORMAT, MATRIX_FORMAT
 from backend.app.auth import Auth, authorize
 from backend.app.events import parse_cursor, read_events, stream
-from backend.app.experiment_artifacts import FORMATS, artifact_path
+from backend.app.experiment_artifacts import artifact_path
 from backend.app.experiment_config import ExperimentRequest, FeatureRequest, SplitRequest
 from backend.app.experiment_store import create_split, read_records, submit_experiment, submit_features
 from backend.app.registry_config import DeploymentRequest, EvaluationRequest, FreezeRequest, ReasonRequest, RollbackRequest
@@ -38,7 +38,6 @@ from scripts.runtime import ROOT
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 PageSize = Annotated[int, Query(ge=1, le=100)]
-ARTIFACT_EXTENSIONS = {"application/zip": "zip", **{mime: ext for ext, mime in FORMATS.items()}}
 
 
 class StrictInput(BaseModel):
@@ -218,11 +217,10 @@ def build_app(store: Store, dist: Path = ROOT / "dist") -> FastAPI:
         with store.transaction() as conn:
             authorize(conn, request, tenant_id)
             file = file_for_download(conn, tenant_id, file_id)
-        if file is None or file["mime_type"] not in ARTIFACT_EXTENSIONS:
+        if file is None:
             raise not_found()
 
-        extension = ARTIFACT_EXTENSIONS[file["mime_type"]]
-        path = artifact_path(store, tenant_id, file_id, extension)
+        path = artifact_path(store, tenant_id, file_id, "zip")
         expected = store.artifacts.resolve() / str(tenant_id) / path.name
         try:
             if path.resolve(strict=True) != expected:

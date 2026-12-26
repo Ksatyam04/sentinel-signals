@@ -85,7 +85,8 @@ async function uploadForm(page, name, fixture = name) {
 
 async function multipart(asset, name, fixture = name) {
   return { asset_id: asset, profile_id: profile, name, format: 'sentinel_long_csv_zip',
-    archive: { name: 'fixture.zip', mimeType: 'application/zip', buffer: await readFile(join(folder, `${fixture}.zip`)) } };
+    archive: { name: fixture === 'provenance' ? 'uci447-reference.zip' : 'fixture.zip',
+      mimeType: 'application/zip', buffer: await readFile(join(folder, `${fixture}.zip`)) } };
 }
 
 try {
@@ -120,6 +121,16 @@ try {
   const browserAsset = await (await context.request.get(`${base}/assets/${asset}`)).json();
   assert.equal(browserAsset.profile_id, profile);
   assert.equal(browserAsset.provenance, 'synthetic_demo');
+
+  stage = 'reject client-assigned official reference provenance';
+  const claimedReference = await context.request.post(`${base}/assets`, {
+    headers: headers(await csrf(context.request)), data: {
+      identifier: 's04-reference-claim', name: 'Claimed UCI 447 reference', profile_id: profile,
+      provenance: 'reference_uci447',
+    },
+  });
+  assert.equal(claimedReference.status(), 422);
+  assert.equal((await claimedReference.json()).code, 'INVALID_INPUT');
 
   stage = 'authorize uploads before inspecting the request body';
   const token = await csrf(context.request);
@@ -160,7 +171,7 @@ try {
 
   stage = 'submit rejected inputs and cancel a separate queued job';
   await uploadForm(page, 'sample');
-  for (const name of ['unit', 'rate', 'channel', 'traversal', 'expanded']) {
+  for (const name of ['unit', 'rate', 'channel', 'traversal', 'expanded', 'provenance']) {
     const response = await context.request.post(`${base}/datasets`, {
       headers: headers(token), multipart: await multipart(asset, name),
     });
@@ -252,6 +263,10 @@ try {
   await pollPage.getByText('Quarantined', { exact: true }).waitFor();
   await pollPage.getByRole('heading', { name: 'Validation findings' }).waitFor();
   await pollPage.getByText('INVALID_SAMPLE_VALUE', { exact: true }).first().waitFor();
+  stage = 'show the persisted reference provenance rejection';
+  await pollPage.goto(`/datasets/${ids.provenance}`);
+  await pollPage.getByText('INVALID_PROVENANCE', { exact: true }).first().waitFor();
+  assert.equal(await pollPage.getByRole('link', { name: 'Download validated archive', exact: true }).count(), 0);
   stage = 'inspect the persisted validation report across desktop, tablet and mobile';
   await page.reload();
   await page.getByText('SYNTHETIC_DATA', { exact: true }).waitFor();
@@ -265,6 +280,9 @@ try {
   }
   await pollPage.setViewportSize({ width: 390, height: 844 });
   assert(await pollPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await pollPage.screenshot({ path: join(screenshots, 'reference-claim-rejected-390x844.png'), fullPage: true });
+  await pollPage.goto(`/datasets/${ids.sample}`);
+  await pollPage.getByText('INVALID_SAMPLE_VALUE', { exact: true }).first().waitFor();
   await pollPage.screenshot({ path: join(screenshots, 'quarantined-390x844.png'), fullPage: true });
   await page.setViewportSize({ width: 1280, height: 720 });
   await pollContext.close();

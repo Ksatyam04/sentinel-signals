@@ -85,12 +85,12 @@ def not_found() -> Problem:
 
 def file_for_download(conn, tenant, file_id):
     return conn.execute(f"""
-        SELECT f.mime_type, f.sha256, f.size_bytes FROM stored_files f
-        WHERE f.tenant_id = %s AND f.id = %s AND f.status = 'available'
-        AND (f.mime_type <> 'application/zip' OR EXISTS (
+        SELECT f.sha256, f.size_bytes FROM stored_files f
+        WHERE f.tenant_id = %s AND f.id = %s AND f.status = 'available' AND f.mime_type = 'application/zip'
+        AND EXISTS (
             SELECT 1 FROM sentinel_datasets d WHERE (d.tenant_id, d.file_id) = (f.tenant_id, f.id)
             AND {UNLABELED_ARCHIVE}
-        ))
+        )
     """, (tenant, file_id)).fetchone()
 
 

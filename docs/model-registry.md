@@ -8,7 +8,7 @@ The registry serves fitted versions of the pump leakage 0/1/2 classifiers. It re
 2. An owner chooses a split, declares any external viewing of outcomes and chooses up to three compatible frozen baselines. The owner supplies a rationale for exploratory evaluation. The worker scores the selected model and each baseline on the same partition.
 3. Review class support, the confusion matrix, measured runtime and any scope warning. Select a compatible asset and enter a promotion reason. An owner can restore an earlier retired activation from the asset history. The restored version carries its original evaluation and scope warning.
 
-Viewer access is read-only. Ordinary dataset cycle reads omit source labels. Owners can request an audited label inspection through the [tenant API](../API.yaml) by giving a reason and idempotency key. Inspection records exposure before returning labels.
+Viewer access is read-only. Ordinary dataset cycle reads omit source labels. Assignment manifests contain final-cycle identities and class counts and stay private to local processing. Owners can request an audited label inspection by giving a reason and idempotency key. Inspection records exposure before returning labels. [Tenant API](../API.yaml)
 
 ## Evaluation policy
 
